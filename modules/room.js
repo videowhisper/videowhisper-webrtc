@@ -36,10 +36,268 @@
 module.exports = function(io, webrtcModule, connections, channels, stats, DEVMODE) {
   // Rooms state management
   let rooms = {};
+  let matchQueues = {};
   
   //settings
   const maxMessageHistory = 100; // Max messages to keep in history
   const maxMessageJoin = 10; // Max previous messages for new participants
+  const participantPatchFields = new Set([
+    'displayName',
+    'role',
+    'mic',
+    'camera',
+    'hand',
+    'screen',
+    'speaking',
+    'lastActiveAt',
+    'connectionQuality',
+  ]);
+  const moderationActions = new Set([
+    'muteAll',
+    'requestMute',
+    'removeParticipant',
+    'spotlight',
+    'lockRoom',
+    'unlockRoom',
+    'recordingState',
+  ]);
+
+  const defaultPermissions = (role = 'guest') => ({
+    canPublishAudio: true,
+    canPublishVideo: true,
+    canShareScreen: true,
+    canChat: true,
+    canModerate: role === 'host' || role === 'cohost',
+    canRecord: role === 'host' || role === 'cohost',
+  });
+
+  const sanitizeParticipantPatch = (patch = {}) => {
+    const safe = {};
+    Object.keys(patch || {}).forEach((key) => {
+      if (participantPatchFields.has(key)) safe[key] = patch[key];
+    });
+    return safe;
+  };
+
+  const publicRoomState = (room, messageLimit = maxMessageJoin) => ({
+    participants: room.participants,
+    streams: room.streams,
+    messages: room.messages.slice(-messageLimit),
+    meta: room.meta,
+  });
+
+  const participantHasPermission = (participant, permission) => {
+    if (!participant) return false;
+    if (participant.role === 'host' || participant.role === 'cohost') return true;
+    return !!participant.permissions?.[permission];
+  };
+
+  const emitRoomState = (socket, roomName, type = 'roomState') => {
+    const room = rooms[roomName];
+    if (!room) return false;
+
+    updateRoomMeta(room);
+    socket.emit('roomUpdate', {
+      room: roomName,
+      type,
+      ...publicRoomState(room),
+    });
+    return true;
+  };
+
+  const updateRoomMeta = (room) => {
+    if (!room) return;
+
+    const participantCount = Object.keys(room.participants || {}).length;
+    const maxParticipants = Number(room.params?.maxParticipants || room.meta?.maxParticipants || 0) || 0;
+
+    room.meta = {
+      ...room.meta,
+      participantCount,
+      maxParticipants,
+      availableSlots: maxParticipants > 0 ? Math.max(maxParticipants - participantCount, 0) : null,
+      occupied: maxParticipants > 0 ? participantCount >= maxParticipants : participantCount > 0,
+    };
+  };
+
+  const generateRoomName = (prefix = 'Call') => (
+    `${prefix}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
+  );
+
+  const removeSocketFromQueue = (queueName, socketId) => {
+    const queue = matchQueues[queueName];
+    if (!queue) return false;
+
+    const nextQueue = queue.filter((entry) => entry.socket.id !== socketId);
+    const removed = nextQueue.length !== queue.length;
+
+    if (nextQueue.length > 0) {
+      matchQueues[queueName] = nextQueue;
+    } else {
+      delete matchQueues[queueName];
+    }
+
+    return removed;
+  };
+
+  const removeSocketFromAllQueues = (socketId) => {
+    Object.keys(matchQueues).forEach((queueName) => {
+      removeSocketFromQueue(queueName, socketId);
+    });
+  };
+
+  const hasValue = (value) => value !== undefined && value !== null && value !== '';
+
+  const valuesMatch = (left, right) => {
+    if (!hasValue(left) || !hasValue(right)) return true;
+    return String(left).trim().toLowerCase() === String(right).trim().toLowerCase();
+  };
+
+  const getFilterValue = (entry, key) => {
+    if (!entry || !entry.filters || !key) return '';
+    return entry.filters[key] ?? '';
+  };
+
+  const normalizeFilterDefinitions = (definitions = []) => {
+    const seen = new Set();
+
+    return definitions.filter(Boolean).reduce((result, definition) => {
+      const key = definition.key || definition.label;
+      if (!key || seen.has(key)) return result;
+      seen.add(key);
+      result.push({
+        ...definition,
+        key,
+      });
+      return result;
+    }, []);
+  };
+
+  const filtersCompatible = (entryA, entryB) => {
+    const definitions = normalizeFilterDefinitions([
+      ...(entryA?.definitions || []),
+      ...(entryB?.definitions || []),
+    ]);
+
+    return definitions.every((definition) => {
+      const key = definition.key;
+      const mirrorKey = definition.mirror;
+      const aValue = getFilterValue(entryA, key);
+      const bValue = getFilterValue(entryB, key);
+
+      if (mirrorKey) {
+        const aMirror = getFilterValue(entryA, mirrorKey);
+        const bMirror = getFilterValue(entryB, mirrorKey);
+        return valuesMatch(aValue, bMirror) && valuesMatch(bValue, aMirror);
+      }
+
+      return valuesMatch(aValue, bValue);
+    });
+  };
+
+  const queueMatchStatus = (queueName) => {
+    const queue = matchQueues[queueName] || [];
+    queue.forEach((entry) => {
+      entry.socket.emit('matchStatus', {
+        queue: queueName,
+        queued: true,
+        waiting: queue.length,
+      });
+    });
+  };
+
+  const queueForMatch = (socket, payload = {}) => {
+    const queueName = payload.queue || 'default';
+    const queue = matchQueues[queueName] || [];
+    const roomPrefix = payload.roomPrefix || 'Call';
+
+    removeSocketFromQueue(queueName, socket.id);
+
+    const entry = {
+      socket,
+      user: socket.user || socket.id,
+      queuedAt: Date.now(),
+      filters: payload.filters || {},
+      definitions: normalizeFilterDefinitions(payload.definitions || []),
+      roomPrefix,
+      roomOptions: {
+        maxParticipants: 2,
+        privateRoom: true,
+        view: payload.view || 'RandomChat',
+        ...(payload.roomOptions || {}),
+      },
+    };
+
+    const matchIndex = queue.findIndex((candidate) => (
+      candidate.socket.id !== socket.id && filtersCompatible(entry, candidate)
+    ));
+
+    if (matchIndex >= 0) {
+      const match = queue[matchIndex];
+      const room = generateRoomName(entry.roomPrefix || match.roomPrefix || roomPrefix);
+
+      queue.splice(matchIndex, 1);
+      if (queue.length > 0) {
+        matchQueues[queueName] = queue;
+      } else {
+        delete matchQueues[queueName];
+      }
+
+      const roomOptions = {
+        ...match.roomOptions,
+        ...entry.roomOptions,
+      };
+
+      socket.emit('matchFound', {
+        queue: queueName,
+        room,
+        peer: { user: match.user },
+        roomOptions,
+      });
+      match.socket.emit('matchFound', {
+        queue: queueName,
+        room,
+        peer: { user: entry.user },
+        roomOptions,
+      });
+
+      queueMatchStatus(queueName);
+      return true;
+    }
+
+    matchQueues[queueName] = [...queue, entry];
+
+    socket.emit('matchStatus', {
+      queue: queueName,
+      queued: true,
+      waiting: matchQueues[queueName].length,
+    });
+
+    queueMatchStatus(queueName);
+    return false;
+  };
+
+  const leaveMatchQueue = (socket, queueName = null) => {
+    let removed = false;
+
+    if (queueName) {
+      removed = removeSocketFromQueue(queueName, socket.id) || removed;
+      queueMatchStatus(queueName);
+    } else {
+      Object.keys(matchQueues).forEach((name) => {
+        removed = removeSocketFromQueue(name, socket.id) || removed;
+        queueMatchStatus(name);
+      });
+    }
+
+    socket.emit('matchStatus', {
+      queue: queueName || 'default',
+      queued: false,
+      waiting: 0,
+    });
+
+    return removed;
+  };
 
   // Check if user is a participant in a room
   const isRoomParticipant = (socket, roomName) => {
@@ -88,17 +346,40 @@ module.exports = function(io, webrtcModule, connections, channels, stats, DEVMOD
       if (params.allowUsers) rooms[roomName].meta.allowUsers = params.allowUsers;
       if (params.allowBroadcasters) rooms[roomName].meta.allowBroadcasters = params.allowBroadcasters;
       if (params.view) rooms[roomName].meta.view = params.view;
+      if (params.maxParticipants) rooms[roomName].meta.maxParticipants = Number(params.maxParticipants) || 0;
+      if (params.privateRoom !== undefined) rooms[roomName].meta.privateRoom = !!params.privateRoom;
     }
+
+    updateRoomMeta(rooms[roomName]);
     
     return rooms[roomName];
   };
 
   // Get user info for participants (client-facing)
-  const getUserInfo = (socket) => {
+  const getUserInfo = (socket, options = {}, participantCount = 0) => {
+    const participantOptions = options.participant || {};
+    const role = participantOptions.role || options.role || (participantCount === 0 ? 'host' : 'guest');
+    const permissions = {
+      ...defaultPermissions(role),
+      ...(options.permissions || {}),
+      ...(participantOptions.permissions || {}),
+    };
+
     // Return participant info (only public data)
     return {
+      id: socket.id,
       name: socket.user,
-      joinedAt: Date.now()
+      displayName: participantOptions.displayName || options.displayName || socket.user,
+      role,
+      mic: participantOptions.mic !== undefined ? !!participantOptions.mic : true,
+      camera: participantOptions.camera !== undefined ? !!participantOptions.camera : true,
+      hand: !!participantOptions.hand,
+      screen: !!participantOptions.screen,
+      speaking: !!participantOptions.speaking,
+      connectionQuality: participantOptions.connectionQuality || 'unknown',
+      permissions,
+      joinedAt: Date.now(),
+      lastActiveAt: Date.now(),
     };
   };
 
@@ -107,9 +388,15 @@ module.exports = function(io, webrtcModule, connections, channels, stats, DEVMOD
     const room = rooms[roomName];
     if (!room) return;
 
+    updateRoomMeta(room);
+
     // include common data
     data.room = roomName; // Include room name in the update
     data.timestamp = Date.now(); // Add timestamp to the update
+    data.meta = {
+      ...room.meta,
+      ...(data.meta || {})
+    };
 
     if (DEVMODE) console.log(`Broadcasting room update for ${roomName}`, data);
 
@@ -118,20 +405,57 @@ module.exports = function(io, webrtcModule, connections, channels, stats, DEVMOD
   };
 
   // Join a room
-  const roomJoin = (socket, roomName) => {
+  const roomJoin = (socket, roomName, options = {}) => {
     // Authentication already verified in server.js before setting up handlers
     
     // Create room if it doesn't exist
-    const room = roomGet(roomName);
+    const room = roomGet(roomName, options);
+
+    updateRoomMeta(room);
+
+    const maxParticipants = Number(room.params?.maxParticipants || room.meta?.maxParticipants || 0) || 0;
+    const participantCount = Object.keys(room.participants || {}).length;
+
+    if (!room.sockets[socket.id] && room.meta?.locked && !options.bypassLock) {
+      socket.emit("roomUpdate", {
+        room: roomName,
+        error: `Room ${roomName} is locked.`,
+        type: "roomLocked",
+        meta: room.meta,
+      });
+      return false;
+    }
+
+    if (!room.sockets[socket.id] && maxParticipants > 0 && participantCount >= maxParticipants) {
+      const roomError = room.meta?.privateRoom
+        ? `Room ${roomName} is currently full. Please retry after another participant leaves.`
+        : `Room ${roomName} has reached its participant limit.`;
+
+      socket.emit("roomUpdate", {
+        room: roomName,
+        error: roomError,
+        type: "roomFull",
+        meta: {
+          ...room.meta,
+          participantCount,
+          maxParticipants,
+          availableSlots: 0,
+          occupied: true,
+        }
+      });
+
+      return false;
+    }
     
     // Add user as participant if not already in the room
     if (!room.sockets[socket.id]) {
       // Get user information for client-facing participant data
-      const participantInfo = getUserInfo(socket);
+      const participantInfo = getUserInfo(socket, options, participantCount);
       
       // Store socket for broadcasting and participant info for clients
       room.sockets[socket.id] = socket;  // Store actual socket object for broadcasting
       room.participants[socket.id] = participantInfo;  // Client-facing data (only includes name and join time)
+      updateRoomMeta(room);
       
       // Join socket to the room
       socket.join(roomName);
@@ -144,10 +468,8 @@ module.exports = function(io, webrtcModule, connections, channels, stats, DEVMOD
       // Send public room data to the new participant
       socket.emit("roomUpdate", {
         room: roomName,
-        participants: room.participants,
-        streams: room.streams,
-        messages: messages,
-        meta: room.meta,
+        ...publicRoomState(room),
+        messages,
         type: "roomJoin"
       });
       
@@ -172,6 +494,118 @@ module.exports = function(io, webrtcModule, connections, channels, stats, DEVMOD
     }
     
     return false;
+  };
+
+  const roomParticipantUpdate = (socket, roomName, patch = {}) => {
+    if (!isRoomParticipant(socket, roomName)) return false;
+
+    const room = rooms[roomName];
+    const current = room.participants[socket.id];
+    const safePatch = sanitizeParticipantPatch(patch);
+
+    room.participants[socket.id] = {
+      ...current,
+      ...safePatch,
+      id: socket.id,
+      name: current.name,
+      updatedAt: Date.now(),
+      lastActiveAt: Date.now(),
+    };
+
+    broadcastRoomUpdate(roomName, {
+      participantUpdate: {
+        id: socket.id,
+        participant: room.participants[socket.id],
+      },
+      participants: room.participants,
+    });
+
+    return true;
+  };
+
+  const roomAction = (socket, roomName, action, target = null, payload = {}) => {
+    if (!isRoomParticipant(socket, roomName)) return false;
+    if (!action) return false;
+
+    const room = rooms[roomName];
+    const actor = room.participants[socket.id];
+    const needsModeration = moderationActions.has(action);
+
+    if (needsModeration && !participantHasPermission(actor, 'canModerate')) {
+      socket.emit("roomUpdate", {
+        room: roomName,
+        type: "actionDenied",
+        error: `Action ${action} requires moderator permissions.`,
+      });
+      return false;
+    }
+
+    const event = {
+      action,
+      from: socket.id,
+      fromUser: socket.user,
+      target,
+      payload: payload || {},
+      timestamp: Date.now(),
+    };
+
+    if (action === 'raiseHand' || action === 'lowerHand') {
+      return roomParticipantUpdate(socket, roomName, { hand: action === 'raiseHand' });
+    }
+
+    if (action === 'muteSelf') {
+      return roomParticipantUpdate(socket, roomName, { mic: false });
+    }
+
+    if (action === 'reaction') {
+      broadcastRoomUpdate(roomName, { roomAction: event });
+      return true;
+    }
+
+    if (action === 'muteAll') {
+      Object.keys(room.participants).forEach((socketId) => {
+        if (socketId !== socket.id) {
+          room.participants[socketId].mic = false;
+          room.participants[socketId].updatedAt = Date.now();
+        }
+      });
+      broadcastRoomUpdate(roomName, { roomAction: event, participants: room.participants });
+      return true;
+    }
+
+    if (action === 'requestMute' && target && room.sockets[target]) {
+      room.sockets[target].emit('roomUpdate', { room: roomName, roomAction: event, type: 'muteRequested' });
+      broadcastRoomUpdate(roomName, { roomAction: event });
+      return true;
+    }
+
+    if (action === 'removeParticipant' && target && room.sockets[target]) {
+      room.sockets[target].emit('roomUpdate', { room: roomName, roomAction: event, type: 'removedFromRoom' });
+      roomLeave(room.sockets[target], roomName);
+      broadcastRoomUpdate(roomName, { roomAction: event });
+      return true;
+    }
+
+    if (action === 'spotlight') {
+      room.meta.spotlighted = target || null;
+      broadcastRoomUpdate(roomName, { roomAction: event, meta: room.meta });
+      return true;
+    }
+
+    if (action === 'lockRoom' || action === 'unlockRoom') {
+      room.meta.locked = action === 'lockRoom';
+      broadcastRoomUpdate(roomName, { roomAction: event, meta: room.meta });
+      return true;
+    }
+
+    if (action === 'recordingState') {
+      room.meta.recording = !!payload.recording;
+      broadcastRoomUpdate(roomName, { roomAction: event, meta: room.meta });
+      return true;
+    }
+
+    broadcastRoomUpdate(roomName, { roomAction: event });
+    return true;
   };
 
   // Leave a room
@@ -221,6 +655,7 @@ module.exports = function(io, webrtcModule, connections, channels, stats, DEVMOD
     // Remove participant from both server and client structures
     delete room.sockets[socket.id];
     delete room.participants[socket.id];
+    updateRoomMeta(room);
     
     // Leave socket room
     socket.leave(roomName);
@@ -257,9 +692,18 @@ module.exports = function(io, webrtcModule, connections, channels, stats, DEVMOD
 
     // Check if stream already exists
     if (room.streams[streamId]) {
-      if (DEVMODE) console.warn(`Stream ${streamId} already published in room ${roomName}. Ignoring.`);
-      // Optionally, could update parameters here if needed
-      return false;
+      const existingStream = room.streams[streamId];
+      if (DEVMODE) console.warn(`Stream ${streamId} already published in room ${roomName}. Replacing stale stream binding.`);
+
+      delete room.streams[streamId];
+      broadcastRoomUpdate(roomName, { "streamRemove": streamId });
+
+      if (existingStream.type === 'webrtc' && existingStream.channel && room.channels[existingStream.channel]) {
+        room.channels[existingStream.channel].users--;
+        if (room.channels[existingStream.channel].users <= 0) {
+          delete room.channels[existingStream.channel];
+        }
+      }
     }
 
     // TODO: Add permission checks (e.g., based on room.meta.allowBroadcasters)
@@ -276,6 +720,10 @@ module.exports = function(io, webrtcModule, connections, channels, stats, DEVMOD
     // Add stream information to the room
     const streamInfo = {
       ...parameters,
+      kind: parameters.kind || 'camera',
+      label: parameters.label || parameters.kind || 'camera',
+      mutedAudio: !!parameters.mutedAudio,
+      mutedVideo: !!parameters.mutedVideo,
       streamId: streamId,
       socketId: socket.id,
       user: socket.user,
@@ -317,6 +765,14 @@ module.exports = function(io, webrtcModule, connections, channels, stats, DEVMOD
 
     // Notify other participants about the new stream
     broadcastRoomUpdate(roomName, { "streamNew": streamInfo } );
+
+    // Existing participants need to subscribe to newly published streams too.
+    if (parameters.type === 'webrtc') {
+      Object.values(room.sockets).forEach((participantSocket) => {
+        if (!participantSocket || participantSocket.id === socket.id) return;
+        webrtcModule.subscribeToChannel(participantSocket, streamInfo.channel);
+      });
+    }
 
     return true;
   };
@@ -409,9 +865,9 @@ module.exports = function(io, webrtcModule, connections, channels, stats, DEVMOD
     }
     if (DEVMODE) console.log(`Room handlers set up for user ${socket.user}`);
 
-    socket.on('roomJoin', ({ room }) => {
-      if (DEVMODE) console.log(`roomJoin`, socket.user, room);
-      if (room) roomJoin(socket, room);
+    socket.on('roomJoin', ({ room, options }) => {
+      if (DEVMODE) console.log(`roomJoin`, socket.user, room, options);
+      if (room) roomJoin(socket, room, options || {});
     });
 
     socket.on('roomLeave', ({ room }) => {
@@ -434,9 +890,35 @@ module.exports = function(io, webrtcModule, connections, channels, stats, DEVMOD
       if (room && message) roomMessage(socket, room, message);
     });
 
+    socket.on('participantUpdate', ({ room, patch }) => {
+      if (DEVMODE) console.log(`participantUpdate`, socket.user, room, patch);
+      if (room && patch) roomParticipantUpdate(socket, room, patch);
+    });
+
+    socket.on('roomAction', ({ room, action, target, payload }) => {
+      if (DEVMODE) console.log(`roomAction`, socket.user, room, action, target, payload);
+      if (room && action) roomAction(socket, room, action, target || null, payload || {});
+    });
+
+    socket.on('roomGetState', ({ room }) => {
+      if (DEVMODE) console.log(`roomGetState`, socket.user, room);
+      if (room && isRoomParticipant(socket, room)) emitRoomState(socket, room);
+    });
+
+    socket.on('randomQueueJoin', (payload = {}) => {
+      if (DEVMODE) console.log(`randomQueueJoin`, socket.user, payload);
+      queueForMatch(socket, payload);
+    });
+
+    socket.on('randomQueueLeave', ({ queue } = {}) => {
+      if (DEVMODE) console.log(`randomQueueLeave`, socket.user, queue);
+      leaveMatchQueue(socket, queue || null);
+    });
+
     // Handle disconnect within room context
     socket.on('disconnect', (reason) => {
       if (DEVMODE) console.log(`User ${socket.user} disconnected (${reason}), cleaning up rooms.`);
+      removeSocketFromAllQueues(socket.id);
       // Iterate through rooms the user might be in
       Object.keys(rooms).forEach(roomName => {
         if (rooms[roomName].sockets[socket.id]) {

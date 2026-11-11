@@ -1,0 +1,14 @@
+'use strict';
+const { execFileSync } = require('node:child_process');
+const fs = require('node:fs'), path = require('node:path');
+const root = path.resolve(__dirname, '..');
+const { runtime } = require('./package.cjs');
+for (const file of runtime.filter(f => /\.(js|cjs)$/.test(f))) execFileSync(process.execPath, ['--check', file], { cwd: root, stdio: 'inherit' });
+const tests = fs.readdirSync(path.join(root, 'tests')).filter(f => f.endsWith('.test.cjs')).map(f => 'tests/' + f);
+execFileSync(process.execPath, ['--test', ...tests], { cwd: root, stdio: 'inherit' });
+const source = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
+if (!source.includes(`SERVER_VERSION = "${require(path.join(root, 'package.json')).version}"`)) throw new Error('Server/package version mismatch');
+execFileSync('npm', ['audit', '--omit=dev', '--audit-level=high', '--cache', process.env.npm_config_cache || path.join(require('node:os').tmpdir(), 'vws-npm-cache')], { cwd: root, stdio: 'inherit' });
+if (process.env.VWS_TEST_DB_PORT) for (const test of ['tests/mysql.integration.cjs', 'tests/runtime.integration.cjs']) execFileSync(process.execPath, ['--test', test], { cwd: root, stdio: 'inherit' });
+else console.log('MySQL/full-runtime checks require VWS_TEST_DB_PORT and a disposable vws_fixture database; required before production updates.');
+execFileSync(process.execPath, ['scripts/package.cjs'], { cwd: root, stdio: 'inherit' });

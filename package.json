@@ -1,20 +1,36 @@
 {
   "dependencies": {
-    "axios": "^0.21.1",
+    "axios": "^1.21.1",
     "cors": "^2.8.5",
     "dotenv": "^16.5.0",
     "env-cmd": "^10.1.0",
     "express": "^4.18.2",
     "express-rate-limit": "^7.5.0",
     "helmet": "^8.1.0",
-    "mysql": "^2.18.1",
+    "moment-timezone": "^0.5.45",
+    "mysql2": "^3.14.1",
     "node-fetch": "^2.7.0",
     "sdp-transform": "^2.14.1",
     "socket.io": "^4.6.1",
-    "socket.io-client": "^4.6.1",
-    "wrtc": "^0.4.7"
+    "socket.io-client": "^4.6.1"
   },
-  "devDependencies": {
-    "node-pre-gyp": "^0.17.0"
+  "name": "videowhisper-webrtc",
+  "version": "2026.11.11",
+  "description": "VideoWhisper WebRTC signaling and small-room conferences",
+  "license": "GPL-2.0-or-later",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test tests/*.test.cjs",
+    "test:mysql": "node --test tests/mysql.integration.cjs",
+    "check": "node scripts/prepublish.cjs",
+    "package:server": "node scripts/package.cjs",
+    "export:free": "node scripts/export-free.cjs"
+  },
+  "private": true,
+  "optionalDependencies": {
+    "wrtc": "npm:@roamhq/wrtc@^0.10.0"
   }
 }

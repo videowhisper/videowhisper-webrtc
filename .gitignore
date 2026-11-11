@@ -1,0 +1,42 @@
+# Private configuration and local tooling
+.env
+.env.*
+!.env.example
+.vscode/
+.claude/
+.agents/
+.github/development-context.md
+.github/copilot-instructions.md
+CLAUDE.md
+AGENTS.md
+_dev.txt
+.DS_Store
+.nova/
+.private/
+config.json
+**/*credentials*
+**/*.key
+**/*.pem
+**/*.crt
+# Runtime state and dependencies
+/node_modules
+/node_modules.nosync
+.runtime/
+statistics-spool/
+logs/
+*.log
+*.sql
+*.sql.gz
+coverage/
+test-results/
+playwright-report/
+release/
+# Internal development and commercial implementation
+/docs/internal/
+modules/nginx.js
+modules/nginx.md
+modules/restream.js
+modules/restream.md
+modules/schedule.js
+modules/schedule.md
+modules/schedule-sample.json
