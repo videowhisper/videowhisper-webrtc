@@ -34,7 +34,7 @@ roles and access are verified by the website callback, not the browser.
 
 ### Webcam Streaming — broadcast and watch
 
-![Current webcam broadcasting interface](snapshots/webcam-broadcast.png)
+![Current webcam broadcasting interface](snapshots/webcam-broadcast-v2.png)
 
 [Broadcast demo](https://demo.videowhisper.com/Webcam-Streaming-WebRTC/) ·
 [App source](https://github.com/videowhisper/Webcam-Streaming-WebRTC)
@@ -46,18 +46,19 @@ or a packaged HLS/CDN distribution service.
 
 ### Private calls and random video chat
 
-![Private two-way call interface](snapshots/webcam-call.png)
+![Private two-way call interface](snapshots/webcam-call-v2.png)
 
 [Private call demo](https://demo.videowhisper.com/Webcam-Streaming-WebRTC/?view=CallChat)
 
-![Random videochat matching interface](snapshots/webcam-random.png)
+![Random videochat matching interface](snapshots/webcam-random-v2.png)
 
 [Random chat demo](https://demo.videowhisper.com/Webcam-Streaming-WebRTC/?view=RandomChat)
 
 Use a shared channel for a private call or a matching queue for RandomChat, with
 camera controls, text chat and configurable filters. The three webcam screenshots
 show the captured current app with AI-generated fictional video participants,
-not customer sessions.
+not customer sessions. The generated portraits are supplied as synthetic camera
+feeds; the application renders the controls and full-frame video itself.
 
 The established [PHP livestreaming](https://demo.videowhisper.com/vws-html5-livestreaming/)
 and [PHP two-way call](https://demo.videowhisper.com/p2p-html5-videocall/)

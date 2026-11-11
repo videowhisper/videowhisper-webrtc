@@ -9,8 +9,8 @@ const sourceFiles = [...runtime, '.env.example', '.gitignore', 'ecosystem.config
   'tests/auth.test.cjs', 'tests/conference.test.cjs', 'tests/legacy-room.test.cjs',
   'tests/statistics.test.cjs', 'tests/webrtc.test.cjs', 'tests/free-export.test.cjs',
   'tests/mysql.integration.cjs', 'tests/runtime.integration.cjs',
-  'snapshots/video-conference.png', 'snapshots/webcam-broadcast.png',
-  'snapshots/webcam-call.png', 'snapshots/webcam-random.png'];
+  'snapshots/video-conference.png', 'snapshots/webcam-broadcast-v2.png',
+  'snapshots/webcam-call-v2.png', 'snapshots/webcam-random-v2.png'];
 const forbiddenContent = /gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{30,}|-----BEGIN (?:OPENSSH |RSA |EC )?PRIVATE KEY-----|\/(?:Users\/ntm|home\/demovideowhisper|root\/videowhisper-releases)\//;
 function exportFree(output = path.join(root, 'release', 'free-source')) {
   output = path.resolve(output);
