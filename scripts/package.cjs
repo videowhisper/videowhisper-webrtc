@@ -2,7 +2,7 @@
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const root = path.resolve(__dirname, '..');
-const runtime = ['server.js', 'package.json', 'package-lock.json', 'modules/auth.cjs', 'modules/conference.cjs', 'modules/statistics.cjs', 'modules/database.js', 'modules/webrtc.js', 'modules/room.js'];
+const runtime = ['server.js', 'package.json', 'package-lock.json', 'modules/stream-properties.cjs', 'modules/auth.cjs', 'modules/lifecycle.cjs', 'modules/lifecycle-reader.cjs', 'modules/conference.cjs', 'modules/statistics.cjs', 'modules/database.js', 'modules/webrtc.js', 'modules/room.js', 'modules/runtime-limits.cjs', 'modules/private-calls.cjs'];
 function packageRuntime(output = path.join(root, 'release', 'runtime')) {
   fs.mkdirSync(output, { recursive: true });
   const manifest = { version: require(path.join(root, 'package.json')).version, files: {} };

@@ -34,6 +34,9 @@ release/
 # Internal development and commercial implementation
 /docs/internal/
 modules/nginx.js
+modules/restricted-media.cjs
+tests/restricted-media.test.cjs
+tests/restricted-media-nginx.integration.cjs
 modules/nginx.md
 modules/restream.js
 modules/restream.md

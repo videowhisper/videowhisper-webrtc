@@ -1,0 +1,19 @@
+[
+  ["https://WWW.Example.COM./wordpress/", "example.com"],
+  ["alpha.example.com", "alpha.example.com"],
+  ["https://example.com:443/", "example.com"],
+  ["https://user:secret@example.com/", null],
+  ["https://example.com/?a=1", null],
+  ["https://example.com/#x", null],
+  ["https://example.com:8443/", null],
+  ["https://127.0.0.1/", null],
+  ["https://127.1/", null],
+  ["https://0x7f.0.0.1/", null],
+  ["https://[::1]/", null],
+  ["https://internal.local/", null],
+  ["https://bad_name.example.com/", null],
+  ["https://example.com\\@evil.example/", null],
+  [" example.com", null],
+  ["https://xn--bcher-kva.example/", "xn--bcher-kva.example"],
+  ["https://a-b.example.com/", "a-b.example.com"]
+]

@@ -1,3 +1,4 @@
+const { normalizeStreamingProperties } = require('./stream-properties.cjs');
 // WebRTC signaling module for VideoWhisper Server
 // This module handles WebRTC including signaling, STUN/TURN configuration and testing, SDP limits enforcement, statistics.
 const transform = require('sdp-transform');
@@ -16,7 +17,7 @@ if (process.env.WEBRTC_PROBE_DISABLED !== '1') {
 }
 
 // peerConfig initialization
-module.exports = function(io, connections, channels, stats, DEVMODE, accounts, accountIssues, serverUpdateStatsFn) {
+module.exports = function(io, connections, channels, stats, DEVMODE, accounts, accountIssues, serverUpdateStatsFn, privateCalls) {
   let peerConfig;
   // Store global reference to serverUpdateStats function if provided
   const serverUpdateStats = serverUpdateStatsFn;
@@ -385,6 +386,10 @@ module.exports = function(io, connections, channels, stats, DEVMODE, accounts, a
   const _handleSubscribe = (socket, peerID, channel) => {
     if (DEVMODE) console.log("_handleSubscribe", peerID, channel);
     if (!channel) channel = 'VideoWhisper';
+    if (privateCalls && !privateCalls.allow(socket, channel, 'subscribe')) {
+      socket.emit('subscribeError', { message: 'Private call access denied.' });
+      return false;
+    }
     if (socket.user && socket.user !== peerID) {
       serverUpdateStats?.(socket.account, { operationFailure: 'subscribe_denied' });
       if (DEVMODE) console.warn(`Subscribe mismatch: socket.user=${socket.user}, peerID=${peerID}`);
@@ -466,12 +471,15 @@ module.exports = function(io, connections, channels, stats, DEVMODE, accounts, a
       if (DEVMODE) console.log('socket.on(message', message.type, message.from, message.target);
 
       // Send message to all peers except the sender
-      socket.to(Array.from(socket.rooms)[1]).emit("message", message);
+      const room = Array.from(socket.rooms)[1];
+      if (privateCalls?.isProtected(room) || privateCalls?.isProtected(message.channel)) return;
+      socket.to(room).emit("message", message);
     });
 
     // MESSAGE PEER event 
     socket.on("messagePeer", (message) => {
       const channel = message?.channel || socket.channel || Array.from(socket.rooms)[1];
+      if (privateCalls && !privateCalls.allow(socket, channel, 'signal')) return;
 
       if (!channel) {
         console.log(socket.id, "ERROR socket.on(messagePeer: no channel", socket.rooms);
@@ -534,6 +542,11 @@ module.exports = function(io, connections, channels, stats, DEVMODE, accounts, a
   const _handlePublish = (socket, peerID, channel, params) => {
     if (DEVMODE) console.log("_handlePublish", peerID, channel, params);
     if (typeof channel !== 'string' || channel.length > 512 || typeof peerID !== 'string' || !peerID || peerID.length > 255) return false;
+    if (privateCalls && !privateCalls.allow(socket, channel, 'publish')) {
+      // Block republishing the public stream while the performer is away.
+      socket.emit('publishError', { message: 'Stream publishing is unavailable.' });
+      return false;
+    }
     if (params && (typeof params !== 'object' || Array.isArray(params))) return false;
     if (params) {
       params = { ...params };
@@ -604,7 +617,8 @@ module.exports = function(io, connections, channels, stats, DEVMODE, accounts, a
         }
 
         if (account.plan.bitrate) if (params['bitrate'] > account.plan.bitrate) issues.push('bitrate');
-        if (account.plan.frameRate || account.plan.framerate) if (params['frameRate'] > (account.plan.frameRate || account.plan.framerate)) issues.push('frameRate');
+        const frameRateLimit = normalizeStreamingProperties(account.plan).frameRate;
+        if (frameRateLimit && params.frameRate > frameRateLimit) issues.push('frameRate');
         if (account.plan.audioBitrate) if (params['audioBitrate'] > account.plan.audioBitrate) issues.push('audioBitrate');
 
         if (stats[account.name]) if (stats[account.name].bitrate + stats[account.name].audioBitrate + (Number(params['bitrate']) || 0) + (Number(params['audioBitrate']) || 0) > account.plan.totalBitrate) issues.push('totalBitrate');
@@ -831,13 +845,28 @@ module.exports = function(io, connections, channels, stats, DEVMODE, accounts, a
   };
 
   // Run channel cleanup every 5 minutes
-  setInterval(cleanupStaleChannels, 5 * 60 * 1000);
+  setInterval(cleanupStaleChannels, 5 * 60 * 1000)?.unref?.();
 
   // Initialize peerConfig when module is loaded
   peerConfig = initialize();
 
   // Return the module's public interface
+  function revokePrivateChannels(room) {
+    for (const channel of Object.keys(connections)) {
+      if (!channel.startsWith(room + ':')) continue;
+      if (channels[channel]) updateChannelDuration(channel, channels[channel]);
+      for (const peer of Object.values(connections[channel])) {
+        finishPlayback(peer);
+        io.sockets.sockets.get(peer.socketId)?.leave(channel);
+      }
+      delete channels[channel];
+      delete connections[channel];
+    }
+    serverUpdateStats();
+  }
+
   return {
+    revokePrivateChannels,
     initialize,
     getPeerConfig: () => peerConfig,
     cleanupSocket,

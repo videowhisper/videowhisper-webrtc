@@ -541,49 +541,22 @@ class Database {
     });
   }
 
-  async getAccounts() {
-    if (this.connectionFailed || !this.pool) {
-      return Promise.reject(new Error('Database connection failed or pool not available.'));
+  lifecycleReader() {
+    if (!this.lifecycle) {
+      const { LifecycleReader } = require('./lifecycle-reader.cjs');
+      this.lifecycle = new LifecycleReader(this, { enforce:process.env.VWS_LIFECYCLE_ENFORCE === '1' });
     }
-    // Wait for schema to be ready
-    if (this.schemaReady) await this.schemaReady;
-    return new Promise((resolve, reject) => {
-      this.query(`
-        SELECT a.id, a.name, a.token, a.properties, a.lastAccess, p.properties AS plan
-        FROM accounts a
-        LEFT JOIN plans p ON a.planId = p.id
-      `)
-      .then(rows => {
-        const accounts = rows.reduce((acc, row) => {
-          const { id, name, token, properties, plan, lastAccess } = row;
-          // Parse properties with error handling
-          let props = {};
-          try {
-            props = properties ? JSON.parse(properties) : {};
-          } catch (error) {
-            console.warn(`Invalid JSON in properties for account #${id} ${name}: ${error.message}`);
-          }
-          // Parse plan with error handling
-          let planProps = {};
-          try {
-            planProps = plan ? JSON.parse(plan) : {};
-          } catch (error) {
-            console.warn(`Invalid JSON in plan for account #${id} ${name}: ${error.message}`);
-          }
-          if (token) {
-            acc[token] = { id, name, token, properties: props, plan: planProps, lastAccess };
-          }
-          return acc;
-        }, {});
-        console.log(`Loaded ${Object.keys(accounts).length} account(s) from the database`);
-        resolve(accounts);
-      })
-      .catch(err => {
-        console.error('Error loading accounts and plans from the database:', err);
-        reject(err);
-      });
-    });
+    return this.lifecycle;
   }
+
+  async getAccounts() {
+    if (this.schemaReady) await this.schemaReady;
+    return this.lifecycleReader().load();
+  }
+
+  resolveAccount(kind, value) { return this.lifecycleReader().resolve(kind, value); }
+  accountState(account) { return this.lifecycleReader().state(account); }
+  accountDomainAllowed(account, site) { return this.lifecycleReader().domainAllowed(account, site); }
 
   /**
    * Update lastAccess for an account (by token) to today if not already today
@@ -591,17 +564,7 @@ class Database {
    * @returns {Promise<void>}
    */
   updateLastAccess(token) {
-    if (this.connectionFailed || !this.pool) {
-      return Promise.reject(new Error('Database connection failed or pool not available.'));
-    }
-    // MySQL CURDATE() returns date without time
-    const sql = `UPDATE accounts SET lastAccess = CURDATE() WHERE token = ? AND (lastAccess IS NULL OR lastAccess <> CURDATE())`;
-    return new Promise((resolve, reject) => {
-      this.pool.query(sql, [token], (err, result) => {
-        if (err) return reject(err);
-        resolve(result);
-      });
-    });
+    return this.lifecycleReader().touch(token);
   }
   
 }

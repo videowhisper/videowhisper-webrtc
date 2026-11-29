@@ -15,7 +15,7 @@
     "socket.io-client": "^4.6.1"
   },
   "name": "videowhisper-webrtc",
-  "version": "2026.11.11",
+  "version": "2026.11.29",
   "description": "VideoWhisper WebRTC signaling and small-room conferences",
   "license": "GPL-2.0-or-later",
   "engines": {

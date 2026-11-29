@@ -4,7 +4,7 @@ const { randomUUID } = require('node:crypto');
 const { counters, peaks } = require('../modules/statistics.cjs');
 test('isolated MySQL: schema, idempotency, rollback, concurrent instances and legacy compatibility', { skip: !process.env.VWS_TEST_DB_PORT }, async () => {
   // Deliberately fixed loopback fixture: never inherit production DB configuration.
-  Object.assign(process.env, { DB_HOST: '127.0.0.1', DB_PORT: process.env.VWS_TEST_DB_PORT, DB_USER: 'root', DB_PASSWORD: '', DB_NAME: 'vws_fixture', NODE_ENV: 'production' });
+  Object.assign(process.env, { DB_HOST: '127.0.0.1', DB_PORT: process.env.VWS_TEST_DB_PORT, DB_USER: 'root', DB_PASSWORD: process.env.VWS_TEST_DB_PASSWORD || '', DB_NAME: 'vws_fixture', NODE_ENV: 'production' });
   const Database = require('../modules/database.js'), db = new Database();
   try {
     await db.schemaReady; await db.ensureStatisticsSchema();

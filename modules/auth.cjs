@@ -1,15 +1,21 @@
 'use strict';
 const { validateClaims } = require('./conference.cjs');
 
-function createAuthentication({ getAccounts, getAccountsByName, staticToken, callback, usage = () => ({}), record = () => {}, onAccess = () => {}, canAdmit = () => true }) {
+function createAuthentication({ getAccounts, getAccountsByName, staticToken, callback, usage = () => ({}), record = () => {}, onAccess = () => {}, canAdmit = () => true, resolveAccount = async () => null, accountState = a => ({state:a.properties?.suspended ? 'paused' : 'legacy'}), domainAllowed = () => true }) {
   const admitted = new Map();
   const count = (account, namespace) => [...admitted.values()].filter(s => s.account === account && (!namespace || s.nsp?.name === namespace)).length;
   const authenticate = async (socket, next) => {
     const auth = socket.handshake.auth || {}, conference = socket.nsp?.name === '/conference';
     let identified, attempted = false;
+    let proved = false;
     const reject = (reason) => {
       if (identified) { if (!attempted) record(identified.name, 'attempts'); record(identified.name, 'rejects', 1, reason); }
-      return next(new Error('ERROR: Authentication error'));
+      const error = new Error('ERROR: Authentication error');
+      if (proved && ['paused','verification_required'].includes(accountState(identified).state)) {
+        error.data = { code:'account_paused', accountURL:'https://consult.videowhisper.com/my-accounts/' };
+        error.message = 'Account paused. Review your account at https://consult.videowhisper.com/my-accounts/';
+      }
+      return next(error);
     };
     try {
       const { token, account, user, pin } = auth;
@@ -18,12 +24,11 @@ function createAuthentication({ getAccounts, getAccountsByName, staticToken, cal
       if (!conference && staticToken && token === staticToken) identified = { name: '_static', token, properties: {}, plan: {} };
       else if (account && user && pin) {
         const named = getAccountsByName();
-        identified = Object.hasOwn(named, account) ? named[account] : null;
+        identified = Object.hasOwn(named, account) ? named[account] : await resolveAccount('name', account);
         if (!identified) return reject('account_unavailable');
         record(identified.name, 'attempts'); attempted = true;
         if (typeof user !== 'string' || user.length > 255 || typeof pin !== 'string' || pin.length > 8192) return reject('callback_denied');
         if (!identified.properties?.loginURL) return reject('missing_callback');
-        if (identified.properties?.suspended) return reject('suspended');
         let result;
         try { result = await callback(account, user, pin, identified.properties.loginURL, identified.token || ''); }
         catch (error) {
@@ -31,21 +36,28 @@ function createAuthentication({ getAccounts, getAccountsByName, staticToken, cal
         }
         if (!result || typeof result !== 'object' || Array.isArray(result) || typeof result.login !== 'boolean') return reject('callback_error');
         if (!result.login) return reject('callback_denied');
+        proved = true;
+        if (!domainAllowed(identified, result.site)) return reject('domain_denied');
+        if (!['legacy','plan_changed','active','warning'].includes(accountState(identified).state)) return reject('suspended');
         if (conference) {
           if (!validateClaims(result.conference) || !/^[A-Za-z0-9_-]{1,96}$/.test(user)) return reject('invalid_claims');
           socket.conference = result.conference;
         }
-        socket.user = user;
+        socket.user = user; socket.callbackSite = result.site;
         // Account refresh may suspend/remove/change credentials while the callback is in flight.
         const refreshed = getAccountsByName()[account];
         if (!refreshed || refreshed.token !== identified.token) return reject('account_unavailable');
         identified = refreshed;
+        if (!domainAllowed(identified, result.site)) return reject('domain_denied');
       } else {
         if (conference) return reject('invalid_claims');
         const accounts = getAccounts();
-        identified = Object.hasOwn(accounts, token) ? accounts[token] : null;
+        identified = Object.hasOwn(accounts, token) ? accounts[token] : await resolveAccount('token', token);
         if (!identified) return reject('account_unavailable');
+        if (identified.lifecycle?.policy?.require_domain && accountState(identified).enforced) { proved = true; return reject('domain_proof_required'); }
       }
+      proved = true;
+      if (!['legacy','plan_changed','active','warning'].includes(accountState(identified).state)) return reject('suspended');
       if (!attempted) { record(identified.name, 'attempts'); attempted = true; }
       if (identified.properties?.suspended) return reject('suspended');
       const plan = identified.plan || {}, live = usage(identified.name);

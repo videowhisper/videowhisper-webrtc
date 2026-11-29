@@ -17,19 +17,19 @@ test('full isolated HTTPS runtime: health, both auth modes, conference signaling
     });
   });
   callback.listen(0, '127.0.0.1'); await once(callback, 'listening');
-  const db = await mysql.createConnection({ host: '127.0.0.1', port: Number(process.env.VWS_TEST_DB_PORT), user: 'root', password: '', database: 'vws_fixture' });
+  const db = await mysql.createConnection({ host: '127.0.0.1', port: Number(process.env.VWS_TEST_DB_PORT), user: 'root', password: process.env.VWS_TEST_DB_PASSWORD || '', database: 'vws_fixture' });
   const apiKey = 'synthetic-runtime-api', token = 'synthetic-runtime-token';
   try {
     await db.query('INSERT INTO plans (id, name, properties) VALUES (777004, ?, ?) ON DUPLICATE KEY UPDATE properties = VALUES(properties)', ['Synthetic runtime', JSON.stringify({ connections: 10, bitrate: 500, framerate: 15, totalBitrate: 100000, audioBitrate: 32, width: 640, height: 360 })]);
     await db.query('INSERT INTO accounts (id, name, token, properties, planId) VALUES (777004, ?, ?, ?, 777004) ON DUPLICATE KEY UPDATE properties = VALUES(properties)', ['runtime_fixture', token, JSON.stringify({ loginURL: `http://127.0.0.1:${callback.address().port}` })]);
     fs.mkdirSync(path.join(directory, 'modules'));
-    for (const file of ['server.js', 'modules/webrtc.js', 'modules/database.js', 'modules/room.js', 'modules/auth.cjs', 'modules/statistics.cjs', 'modules/conference.cjs']) fs.copyFileSync(path.join(root, file), path.join(directory, file));
+    for (const file of require('../scripts/package.cjs').runtime) fs.copyFileSync(path.join(root, file), path.join(directory, file));
     fs.symlinkSync(path.join(root, 'node_modules'), path.join(directory, 'node_modules'));
     execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', path.join(directory, 'tls.key'), '-out', path.join(directory, 'tls.crt'), '-days', '1', '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1'], { stdio: 'ignore' });
     const ca = fs.readFileSync(path.join(directory, 'tls.crt'));
     fs.writeFileSync(path.join(directory, 'tls.pem'), ca);
     const port = 33942;
-    child = spawn(process.execPath, ['server.js'], { cwd: directory, env: { PATH: process.env.PATH, NODE_ENV: 'production', PORT: String(port), LISTEN_ADDRESS: '127.0.0.1', CERTIFICATE: path.join(directory, 'tls'), DB_HOST: '127.0.0.1', DB_PORT: process.env.VWS_TEST_DB_PORT, DB_NAME: 'vws_fixture', DB_USER: 'root', DB_PASSWORD: '', CONFERENCE_ENABLED: '1', API_KEY: apiKey, EXTRA_SECURITY: 'true' }, stdio: ['ignore', 'pipe', 'pipe'] });
+    child = spawn(process.execPath, ['server.js'], { cwd: directory, env: { PATH: process.env.PATH, NODE_ENV: 'production', PORT: String(port), LISTEN_ADDRESS: '127.0.0.1', CERTIFICATE: path.join(directory, 'tls'), DB_HOST: '127.0.0.1', DB_PORT: process.env.VWS_TEST_DB_PORT, DB_NAME: 'vws_fixture', DB_USER: 'root', DB_PASSWORD: process.env.VWS_TEST_DB_PASSWORD || '', CONFERENCE_ENABLED: '1', API_KEY: apiKey, EXTRA_SECURITY: 'true' }, stdio: ['ignore', 'pipe', 'pipe'] });
     child.stdout.on('data', x => { logs += x; }); child.stderr.on('data', x => { logs += x; });
     const request = (url, headers = {}) => new Promise((resolve, reject) => {
       https.get(`https://127.0.0.1:${port}${url}`, { ca, headers, timeout: 3000 }, res => {

@@ -1,10 +1,11 @@
+const { legacyStreamProperties } = require('./modules/stream-properties.cjs');
 //VideoWhisper WebRTC Signaling Server
 
 // Register server start time
 const SERVER_START_TIME = Date.now();
 // NOTE: Update SERVER_VERSION to current date (YYYY.MM.DD) when making changes to server functionality and SERVER_FEATURES, documentation in README.md on major changes
-const SERVER_VERSION = "2026.11.11"; //update this with today's date when editing file or modules
-const SERVER_FEATURES = "WebRTC Signaling, SSL, TURN/STUN configuration for VideoWhisper HTML5 Videochat, MySQL accounts, MySQL plans, plan limitations for connections/bitrate/resolution/framerate, Account registration integration, STUN/TURN check, user pin authentication support, rate limiting, rooms, text chat, small-room conference v1, retry-safe MySQL stats v2. Extra modules: [nginx] integration (rtmp to hls/dash + recording), [restream] from rtsp 24/7, [schedule] programs with live streams and vod";
+const SERVER_VERSION = "2026.11.29"; //update this with today's date when editing file or modules
+const SERVER_FEATURES = "WebRTC Signaling, SSL, TURN/STUN configuration for VideoWhisper HTML5 Videochat, MySQL accounts, MySQL plans, plan limitations for connections/bitrate/resolution/framerate, Account registration integration, STUN/TURN check, user pin authentication support, rate limiting, rooms, text chat, small-room conference v1, retry-safe MySQL stats v2, opt-in trial lifecycle v1. Extra modules: [nginx] integration (rtmp to hls/dash + recording), [restream] from rtsp 24/7, [schedule] programs with live streams and vod";
 
 // Function to authenticate user/pin via account's loginURL
 const axios = require('axios');
@@ -19,6 +20,8 @@ async function authenticateUserPin(account, user, pin, loginURL, token) {
 
 //Configuration
 require('dotenv').config();
+const { runtimeLimits, observeRuntime } = require('./modules/runtime-limits.cjs');
+const limits = runtimeLimits();
 const DEVMODE = ( process.env.NODE_ENV || "development" ) === "development"; //development mode
 
 console.log("VideoWhisper Server", SERVER_VERSION, "\r", SERVER_FEATURES );
@@ -237,7 +240,7 @@ const addSecurityHeaders = (req, res, next) => {
 };
 
 // Apply the middlewares
-app.use(express.json());
+app.use(express.json({ limit: limits.jsonBytes }));
 app.use(cors({
   origin: true, // Allow all origins
   methods: ['GET', 'POST'],
@@ -258,6 +261,8 @@ const options = {
   ca: fs.readFileSync(process.env.CERTIFICATE  + '.pem') // crt + intermediate if necessary
 };
 const server = https.createServer(options, app);
+server.requestTimeout = limits.requestTimeout;
+server.headersTimeout = limits.headersTimeout;
 
 // Validate the TLS connection Node.js uses for the separate NGINX streaming
 // endpoint. Checking this from Node is important: a browser can sometimes
@@ -450,11 +455,13 @@ const io = require('socket.io')(server, {
     methods: ['GET', 'POST'],
     credentials: true
   },
-  maxHttpBufferSize: 1e8, // 100MB for large data transmission if needed
+  maxHttpBufferSize: limits.socketBytes,
   pingTimeout: 60000, // 1 minute
   pingInterval: 5000, // 5 seconds
   transports: ['websocket', 'polling'] // Prefer WebSocket, fallback to polling
 });
+const limitTelemetry = observeRuntime({ server, engine: io.engine, limits });
+console.log('VW_RUNTIME_LIMITS_POLICY ' + JSON.stringify(limits));
 
 // Avoid using deprecated properties
 // io.eio.pingTimeout = 60000; // This was using deprecated properties
@@ -515,16 +522,37 @@ const serverUpdateStats = (specificAccount = null, data = null) => {
   return stats;
 };
 const sampleTimer = setInterval(() => serverUpdateStats(), 10000);
+const lifecycleTimer = setInterval(() => {
+  for (const socket of authentication?.admitted.values() || []) {
+    const account = accounts[socket.token];
+    if (!account || (db && (!['legacy','plan_changed','active','warning'].includes(db.accountState(account).state) || !db.accountDomainAllowed(account, socket.callbackSite)))) {
+      socket.emit('account-paused', { accountURL:'https://consult.videowhisper.com/my-accounts/' });
+      socket.disconnect(true);
+    } else if (db && socket.connected) {
+      db.updateLastAccess(socket.token).then(() => { if (account.lifecycle) account.lifecycle.last_activity_at = db.lifecycleReader().now(); }).catch(() => {});
+    }
+  }
+}, 60000);
 const flushTimer = setInterval(() => flushStatsToDatabase().catch(() => console.warn('Statistics flush unavailable')), 30000);
 
 // Import modules
-const webrtcModule = require('./modules/webrtc.js')(io, connections, channels, stats, DEVMODE, accounts, accountIssues, serverUpdateStats);
+const { createPrivateCalls } = require('./modules/private-calls.cjs');
+const privateCalls = createPrivateCalls({
+  io,
+  enabled: process.env.PRIVATE_CALLS_ENABLED === '1',
+  publisher: (channel) => {
+    const stream = Object.hasOwn(channels, channel) && channels[channel];
+    return stream && connections[channel]?.[stream.publisher];
+  },
+  revoke: (room) => { roomModule?.revokePrivateRoom(room); webrtcModule.revokePrivateChannels(room); },
+});
+const webrtcModule = require('./modules/webrtc.js')(io, connections, channels, stats, DEVMODE, accounts, accountIssues, serverUpdateStats, privateCalls);
 
 // Initialize room module
 let roomModule;
 if (fs.existsSync('./modules/room.js')) {
   try {
-    roomModule = require('./modules/room.js')(io, webrtcModule, connections, channels, stats, DEVMODE);
+    roomModule = require('./modules/room.js')(io, webrtcModule, connections, channels, stats, DEVMODE, privateCalls);
     if (DEVMODE) console.log('Room module initialized');
   } catch (error) {
     console.error('Error initializing room module:', error);
@@ -854,7 +882,7 @@ if (DEVMODE || API_KEY)
 
       // Include plan properties when accessed by account token even if restream module unavailable
       if (token && accounts[token] && accounts[token].plan) {
-        response.plan = accounts[token].plan;
+        response.plan = legacyStreamProperties(accounts[token].plan);
       }
 
       res.json(response);
@@ -1011,8 +1039,11 @@ authentication = require('./modules/auth.cjs').createAuthentication({
   getAccounts: () => accounts, getAccountsByName: () => accountsByName,
   staticToken: process.env.STATIC_TOKEN || '', callback: authenticateUserPin,
   canAdmit: () => !isShuttingDown,
+  resolveAccount: (kind, value) => db ? db.resolveAccount(kind, value) : null,
+  accountState: account => db && account.name !== '_static' ? db.accountState(account) : ({state:'legacy'}),
+  domainAllowed: (account, site) => !db || db.accountDomainAllowed(account, site),
   usage: account => { serverUpdateStats(); return stats[account] || {}; }, record: trackMetric,
-  onAccess: token => { if (db && token) db.updateLastAccess(token).catch(() => {}); }
+  onAccess: token => { if (db && token) db.updateLastAccess(token).then(() => { if (accounts[token]?.lifecycle) accounts[token].lifecycle.last_activity_at = db.lifecycleReader().now(); }).catch(() => {}); }
 });
 const authenticateSocket = authentication.authenticate;
 io.use(authenticate);
@@ -1065,6 +1096,7 @@ io.on("connection", (socket) => {
   if (socket.user && roomModule) {
     try {
       roomModule.setupRoomHandlers(socket);
+      privateCalls.setup(socket);
       if (DEVMODE) console.log(`Room handlers set up for user ${socket.user}`);
     } catch (error) {
       console.error(`Error setting up room handlers for user ${socket.user}:`, error);
@@ -1094,10 +1126,12 @@ process.on('SIGINT', gracefulShutdown);
 async function gracefulShutdown() {
   if (isShuttingDown) return;
   isShuttingDown = true;
+  limitTelemetry.stop();
+  limitTelemetry.flush();
   setTimeout(() => { console.warn('Shutdown deadline reached; durable pending statistics retained'); process.exit(1); }, 10000).unref();
   console.log('Received shutdown signal. Allow 10s for graceful shutdown. Closing connections...');
 
-  clearInterval(sampleTimer); clearInterval(flushTimer);
+  clearInterval(sampleTimer); clearInterval(flushTimer); clearInterval(lifecycleTimer);
   // Flush all pending interval stats before shutdown
   await flushStatsToDatabase(true);
 

@@ -124,6 +124,29 @@ check; it does not certify connectivity. Existing operator-supplied
 
 ## Integrate and operate
 
+### Signaling request limits and incident monitoring
+
+The default inbound Socket.IO transport ceiling is 1 MiB (`VWS_SOCKET_MAX_BYTES`);
+Express control JSON is limited to 100 KiB (`VWS_HTTP_JSON_MAX_BYTES`). Node's
+request and header reception defaults for this app are 120 and 30 seconds
+(`VWS_HTTP_REQUEST_TIMEOUT_MS`, `VWS_HTTP_HEADERS_TIMEOUT_MS`). These apply
+only to this signaling service, not web-host uploads, RTP/WebRTC, RTMP or HLS.
+The 1 MiB default has substantial headroom for SDP/ICE and room messages;
+custom clients that send large data should use their host's upload path or an
+explicit operator-reviewed override (64 KiB–16 MiB). A transport ceiling
+applies before account authentication; per-plan quotas must stay beneath it.
+
+`VW_RUNTIME_LIMITS_POLICY` logs the effective values once on startup;
+`VW_RUNTIME_LIMITS` emits fixed-size aggregate counters every five minutes
+and on graceful shutdown (accepted Engine.IO message-size buckets, HTTP
+413/408/aborted responses, ping timeouts, recognized WS payload rejections,
+other transport and handshake errors). No message text, account/socket ID,
+URL, address or error detail is recorded. Pre-request HTTP parser/header
+timeouts handled internally by Node may not pass through the observer; the
+default Node error handling remains unchanged. Rotate the normal server log
+and aggregate these markers privately; counters describe observations, not
+confirmed attacks or unique clients.
+
 | Endpoint | Access / purpose |
 | --- | --- |
 | `/` | Public version, available capabilities and ICE diagnostic |
@@ -173,3 +196,22 @@ external streaming/TURN infrastructure and website integrations are your choice.
 WordPress integration, access workflows, scaling or a custom build. Please use
 [private support](SECURITY.md) for security reports. See [LICENSE](LICENSE) and
 [notices](NOTICE.md).
+
+
+### Opt-in account trials (lifecycle v1)
+
+The CRM owns versioned enrollments, domain claims, renewals and notifications. New code does not enroll old accounts. Prepare the CRM's additive lifecycle tables, review the plan policy and clients, then separately approve CRM activation and this server's `VWS_LIFECYCLE_ENFORCE=1` deployment. The default is `0`; an absent ledger also retains legacy behavior. Never turn this flag on while legacy clients or domain ownership still need review.
+
+The normal account cache includes active accounts only. Suspended lookup is exact, bounded and cached for 30 seconds; a helpful pause message requires the correct private account token or a successful account/user/PIN callback. Random credentials receive the generic authentication error. Enrolled domain-bound browser sessions require the callback's server-owned `site` URL. Legacy/static/private/conference authentication retains its existing proof requirements. Raw browser Origin is not domain proof. RTMP encoders use their existing server-side stream/PIN checks; they must not be replaced with browser-origin checks.
+
+Successful admissions and ongoing accepted sockets update trusted epoch activity, at most once per minute per account. Dashboard visits and failed logins do not count. Deadlines are checked at admission and connected sockets are reviewed every minute; shared module caches refresh normally. Existing peer-to-peer media already negotiated outside the server cannot be certified terminated by a signaling disconnect. Optional RTMP/restream/scheduler modules receive the filtered cache on refresh; verify those module deployments and their refresh/stop behavior before activation.
+
+Paid plan changes stop the previous trial policy. Manual/billing suspension remains independent and cannot be cleared by trial renewal. Keep CRM and server rollback flags off to return enrolled trial enforcement to legacy behavior; retain ledger/history and never drop customer tables as rollback. See the CRM release dossier for migration and notification review.
+
+Explicit customer self-pauses use the independent `vws_lifecycle_controls` ledger, so ordinary account-property edits cannot erase them. They do not create a trial enrollment for a grandfathered account, cancel a subscription or clear another suspension reason. They survive disabling time-limit enforcement and a paid upgrade until the owner or administrator clears that specific pause. The compatible CRM keeps owner controls separate from automatic trial renewal.
+
+### Free private call requests
+
+Set `PRIVATE_CALLS_ENABLED=1` on a qualified local or staging server to expose the Free private-request events. The feature uses the existing user/PIN authentication and requires the WordPress or host login callback to return the verified site. The broadcaster opts in from an app-managed public stream. The server issues a pair-scoped private room after the performer closes public capture and unpublishes. The performer can explicitly return live after either participant ends the call.
+
+Free call requests use the public WebRTC app and the existing signaling service. Managed billing and tips are separate private service functionality. For the browser and authorization checks, see the [local implementation report](../../wordpress/development/webcam-private-calls-20261124/REPORT.md).

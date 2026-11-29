@@ -6,7 +6,7 @@ function fixture({ probe = 'available' } = {}) {
     fixture: { name: 'owned', properties: {}, plan: { bitrate: 500, totalBitrate: 100000, framerate: 15, connections: 5 } }
   };
   const sandbox = { module: { exports: {} }, process: { env: probe === 'disabled' ? { WEBRTC_PROBE_DISABLED: '1' } : {} }, console: { log() {}, warn() {}, error() {} }, Date,
-    setInterval() {}, setTimeout() {}, require: name => name === 'dotenv' ? { config() {} } : name === 'wrtc' ? (() => {
+    setInterval() {}, setTimeout() {}, require: name => name === './stream-properties.cjs' ? require('../modules/stream-properties.cjs') : name === 'dotenv' ? { config() {} } : name === 'wrtc' ? (() => {
       if (probe === 'unavailable') throw new Error('Synthetic unsupported native ABI at a private path');
       if (probe === 'disabled') throw new Error('Disabled probe must not be loaded');
       return { RTCPeerConnection: class {
@@ -57,4 +57,10 @@ test('normal unpublish and interrupted sockets clean all channels and attribute 
 test('malformed signaling does not crash and unrelated sockets cannot unpublish', () => {
   const f = fixture(), a = f.socket('a'), b = f.socket('b'); a.send('publish', 'a', 'x', profile);
   b.send('messagePeer', null); b.send('message', null); b.send('unpublish', 'a', 'x'); assert.ok(f.channels.x);
+});
+test('native publish enforces canonical, legacy and conflicting positive frame-rate ceilings consistently',()=>{
+ for(const [plan,denied] of [[{frameRate:15},true],[{framerate:15},true],[{frameRate:30,framerate:15},true],[{frameRate:15,framerate:30},true],[{frameRate:30},false]]){
+  const f=fixture(),a=f.socket('a');delete f.accounts.fixture.plan.framerate;Object.assign(f.accounts.fixture.plan,plan);
+  a.send('publish','a','frameRateCase',{...profile,frameRate:20});assert.equal(a.events.at(-1).event==='publishError',denied);
+ }
 });

@@ -33,7 +33,7 @@
   * Clients receives update from server:
   * - roomUpdate({roomName, update}) : Receive updates about the room state  * 
  */
-module.exports = function(io, webrtcModule, connections, channels, stats, DEVMODE) {
+module.exports = function(io, webrtcModule, connections, channels, stats, DEVMODE, privateCalls) {
   // Rooms state management
   let rooms = {};
   let matchQueues = {};
@@ -301,6 +301,7 @@ module.exports = function(io, webrtcModule, connections, channels, stats, DEVMOD
 
   // Check if user is a participant in a room
   const isRoomParticipant = (socket, roomName) => {
+    if (privateCalls && !privateCalls.allow(socket, roomName, 'room')) return false;
     if (!rooms[roomName] || !rooms[roomName].sockets[socket.id]) {
       socket.emit("roomUpdate", {
         room: roomName,
@@ -406,6 +407,13 @@ module.exports = function(io, webrtcModule, connections, channels, stats, DEVMOD
 
   // Join a room
   const roomJoin = (socket, roomName, options = {}) => {
+    if (privateCalls && !privateCalls.allow(socket, roomName, 'room')) {
+      socket.emit('roomUpdate', { room: roomName, type: 'roomLocked', error: 'Private call access denied.' });
+      return false;
+    }
+    if (privateCalls?.isProtected(roomName)) options = {
+      maxParticipants: 2, privateRoom: true, participant: { mic: options?.participant?.mic === true, camera: options?.participant?.camera === true },
+    };
     // Authentication already verified in server.js before setting up handlers
     
     // Create room if it doesn't exist
@@ -524,6 +532,7 @@ module.exports = function(io, webrtcModule, connections, channels, stats, DEVMOD
   };
 
   const roomAction = (socket, roomName, action, target = null, payload = {}) => {
+    if (privateCalls?.isProtected(roomName)) return false;
     if (!isRoomParticipant(socket, roomName)) return false;
     if (!action) return false;
 
@@ -687,6 +696,9 @@ module.exports = function(io, webrtcModule, connections, channels, stats, DEVMOD
   const roomPublish = (socket, roomName, streamId, parameters) => {
     // Authentication already verified in server.js before setting up handlers
     if (!isRoomParticipant(socket, roomName)) return false;
+    if (typeof streamId !== 'string') return false;
+    if (privateCalls?.isProtected(roomName) && streamId !== roomName + ':' + socket.user) return false;
+    if (privateCalls?.isProtected(streamId) && streamId !== roomName + ':' + socket.user) return false;
 
     const room = rooms[roomName];
 
@@ -930,6 +942,12 @@ module.exports = function(io, webrtcModule, connections, channels, stats, DEVMOD
 
   // Return public interface
   return {
+    revokePrivateRoom(roomName) {
+      const room = Object.hasOwn(rooms, roomName) && rooms[roomName];
+      if (!room) return;
+      for (const socket of Object.values(room.sockets)) socket.leave(roomName);
+      roomRemove(roomName);
+    },
     setupRoomHandlers,
     // Expose other functions if needed for direct server interaction
     // roomGet,

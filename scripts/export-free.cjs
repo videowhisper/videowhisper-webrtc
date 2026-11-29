@@ -6,9 +6,9 @@ const sourceFiles = [...runtime, '.env.example', '.gitignore', 'ecosystem.config
   'LICENSE', 'NOTICE.md', 'LICENSES.md', 'SECURITY.md', 'docs/free-publishing.md',
   'docs/free-conference.md', 'docs/statistics-v2.md', 'scripts/package.cjs',
   'scripts/prepublish.cjs', 'scripts/export-free.cjs',
-  'tests/auth.test.cjs', 'tests/conference.test.cjs', 'tests/legacy-room.test.cjs',
-  'tests/statistics.test.cjs', 'tests/webrtc.test.cjs', 'tests/free-export.test.cjs',
-  'tests/mysql.integration.cjs', 'tests/runtime.integration.cjs',
+  'tests/stream-properties.test.cjs', 'tests/lifecycle.test.cjs', 'tests/lifecycle-domains.json', 'tests/auth.test.cjs', 'tests/conference.test.cjs', 'tests/legacy-room.test.cjs',
+  'tests/statistics.test.cjs', 'tests/webrtc.test.cjs', 'tests/private-calls.test.cjs', 'tests/free-export.test.cjs',
+  'tests/mysql.integration.cjs', 'tests/runtime.integration.cjs', 'tests/runtime-limits.test.cjs',
   'snapshots/video-conference.png', 'snapshots/webcam-broadcast-v2.png',
   'snapshots/webcam-call-v2.png', 'snapshots/webcam-random-v2.png'];
 const forbiddenContent = /gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{30,}|-----BEGIN (?:OPENSSH |RSA |EC )?PRIVATE KEY-----|\/(?:Users\/ntm|home\/demovideowhisper|root\/videowhisper-releases)\//;
