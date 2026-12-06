@@ -4,7 +4,7 @@ const { legacyStreamProperties } = require('./modules/stream-properties.cjs');
 // Register server start time
 const SERVER_START_TIME = Date.now();
 // NOTE: Update SERVER_VERSION to current date (YYYY.MM.DD) when making changes to server functionality and SERVER_FEATURES, documentation in README.md on major changes
-const SERVER_VERSION = "2026.11.29"; //update this with today's date when editing file or modules
+const SERVER_VERSION = "2026.12.06"; //update this with today's date when editing file or modules
 const SERVER_FEATURES = "WebRTC Signaling, SSL, TURN/STUN configuration for VideoWhisper HTML5 Videochat, MySQL accounts, MySQL plans, plan limitations for connections/bitrate/resolution/framerate, Account registration integration, STUN/TURN check, user pin authentication support, rate limiting, rooms, text chat, small-room conference v1, retry-safe MySQL stats v2, opt-in trial lifecycle v1. Extra modules: [nginx] integration (rtmp to hls/dash + recording), [restream] from rtsp 24/7, [schedule] programs with live streams and vod";
 
 // Function to authenticate user/pin via account's loginURL

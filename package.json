@@ -15,7 +15,7 @@
     "socket.io-client": "^4.6.1"
   },
   "name": "videowhisper-webrtc",
-  "version": "2026.11.29",
+  "version": "2026.12.06",
   "description": "VideoWhisper WebRTC signaling and small-room conferences",
   "license": "GPL-2.0-or-later",
   "engines": {
@@ -32,5 +32,9 @@
   "private": true,
   "optionalDependencies": {
     "wrtc": "npm:@roamhq/wrtc@^0.10.0"
+  },
+  "overrides": {
+    "engine.io": "6.6.13",
+    "ws": "8.23.1"
   }
 }
