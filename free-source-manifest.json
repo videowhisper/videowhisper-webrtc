@@ -1,10 +1,10 @@
 {
   "edition": "free",
-  "version": "2026.12.06",
+  "version": "2026.12.08",
   "files": {
-    "server.js": "4a09739ec35c5c90347dfdc9d59de95b3d170caf4a0969cb923d12bcf5540fd6",
-    "package.json": "223da51299c5f3521f83baeabf123b6d089a246e742033dde47887a1835daba5",
-    "package-lock.json": "ef0a18275537cb307492e1d9eca5ca2e8a8b9e24eaecf2b66003fc673818a843",
+    "server.js": "7cd401337f98eddb3e49538dd81502913eac3ddc442b1d3c5082d052cac058cc",
+    "package.json": "d7f3e7a0794d9dba99b629c41538c7fe497c159609508a333ddfcb19c75ab561",
+    "package-lock.json": "493d15642f08dae7a79f538677ef5363016a260eae971db263ec41fed5ab240d",
     "modules/stream-properties.cjs": "a2bcf53a667722f338dfb5ad97b26a735c5c3714f2c5d73aa250358ccab2cdbc",
     "modules/auth.cjs": "db7b8ba7bcf7b26dde2aede70b1f7d6cd1c2d2085ff3af965ec01815e8202215",
     "modules/lifecycle.cjs": "e25ee20d35a6d42757c8df508892ad496aeeadf42b73369ddd5eb3611295fce6",
