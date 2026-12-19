@@ -1,5 +1,7 @@
 // Additive /conference namespace. No legacy room, broadcast or random-chat state is changed.
 'use strict';
+const { participantLimit, strictMediaLimit } = require('./stream-properties.cjs');
+const { publishReason } = require('./statistics.cjs');
 const validId = (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{1,96}$/.test(value);
 const boolFields = ['mic', 'camera', 'hand', 'screen'];
 const moderation = new Set(['requestMute', 'muteAll', 'removeParticipant', 'spotlight', 'lockRoom', 'unlockRoom']);
@@ -21,6 +23,15 @@ function createConference({ peerConfig = { iceServers: [] }, getPlan = () => ({}
     if (Number.isFinite(start) && end > start) onUsage(socket.account, { [field]: (end - start) / 1000, startTime: start, endTime: end, protocol: 'conference-signaling' });
   };
   const usage = (account) => [...sessions].filter(s => s.account === account);
+  const exceedsMediaLimit = (account, plan, extra, legacy) => {
+    const limit = strictMediaLimit(plan);
+    if (!extra || limit === Infinity) return false;
+    let used = (legacy || getLegacyUsage(account))?.mediaConnections || 0;
+    for (const room of rooms.values()) {
+      if (room.sockets.values().next().value?.account === account) used += room.streams.size * room.sockets.size;
+    }
+    return used + extra > limit;
+  };
   const snapshot = (room) => ({ participants: Object.fromEntries([...room.sockets].map(([id, s]) => [id, s.participant])),
     streams: Object.fromEntries(room.streams), messages: room.messages.slice(-100),
     meta: { createdAt: room.createdAt, locked: room.locked, maxParticipants: room.limit, spotlighted: room.spotlighted } });
@@ -62,7 +73,10 @@ function createConference({ peerConfig = { iceServers: [] }, getPlan = () => ({}
       socket.disconnect(true);
     }, socket.conference.expires * 1000 - Date.now());
     expiry.unref?.();
-    const fail = (code) => { if (['publishDenied', 'planLimit'].includes(code)) onFailure(socket.account); send(socket, { type: 'error', code }); };
+    const fail = (code, cause) => {
+      if (code === 'publishDenied' || code === 'planLimit') onFailure(socket.account, publishReason(cause));
+      send(socket, { type: 'error', code });
+    };
     let windowStart = Date.now(), count = 0;
     const on = (event, handler) => socket.on(event, (data) => {
       if (Date.now() - windowStart >= 1000) { windowStart = Date.now(); count = 0; }
@@ -92,7 +106,11 @@ function createConference({ peerConfig = { iceServers: [] }, getPlan = () => ({}
       }
       if (room.banned.has(socket.user)) return fail('removedFromRoom');
       if (room.locked && socket.conference.role !== 'host') return fail('roomLocked');
+      const currentPlan = getPlan(socket.account) || {};
+      room.limit = Math.min(room.limit, participantLimit(currentPlan));
       if (room.sockets.size >= Math.min(room.limit, socket.conference.maxParticipants)) return fail('roomFull');
+      // Joining adds a read for every existing stream, including screens.
+      if (exceedsMediaLimit(socket.account, currentPlan, room.streams.size)) return fail('planLimit', 'connections');
       if ([...room.sockets.values()].some(s => s.user === socket.user)) return fail('duplicateUser');
       socket.participant = { id: socket.id, name: socket.user,
         displayName: typeof options?.participant?.displayName === 'string' ? options.participant.displayName.slice(0, 80) : socket.user,
@@ -112,19 +130,23 @@ function createConference({ peerConfig = { iceServers: [] }, getPlan = () => ({}
     on('roomPublish', ({ stream, parameters }) => {
       const room = member(); if (!room) return;
       const kind = parameters?.kind;
-      if (!['camera', 'screen'].includes(kind) || stream !== `${socket.conference.room}:${socket.user}:${kind}`) return fail('publishDenied');
-      if (kind === 'screen' && socket.conference.allowScreenShare === false) return fail('publishDenied');
+      if (!['camera', 'screen'].includes(kind) || stream !== `${socket.conference.room}:${socket.user}:${kind}`) return fail('publishDenied', 'claim');
+      if (kind === 'screen' && socket.conference.allowScreenShare === false) return fail('publishDenied', 'screen');
       if (room.streams.has(stream)) return;
+      const plan = getPlan(socket.account) || {};
       const limits = { width: 640, height: 360, frameRate: 15, videoBitrate: 500, audioBitrate: 32 };
       for (const [field, fallback] of Object.entries(limits)) {
         const maximum = Math.min(fallback, Number(field === 'frameRate' ? (plan.frameRate || plan.framerate) : plan[field === 'videoBitrate' ? 'bitrate' : field]) || fallback);
-        if (!Number.isFinite(parameters[field]) || parameters[field] < 0 || parameters[field] > maximum) return fail('planLimit');
+        if (!Number.isFinite(parameters[field]) || parameters[field] < 0) return fail('planLimit', 'invalid');
+        if (parameters[field] > maximum) return fail('planLimit', field);
       }
       // Reserve a conservative four-way mesh budget for each published stream.
       const active = usage(socket.account).flatMap(s => s.conferenceRoom ? [...s.conferenceRoom.streams.values()].filter(st => st.socketId === s.id) : []);
       const bitrate = active.reduce((n, st) => n + (st.videoBitrate + st.audioBitrate) * 3, 0) + (parameters.videoBitrate + parameters.audioBitrate) * 3;
       const currentLegacy = getLegacyUsage(socket.account) || {};
-      if (plan.totalBitrate && bitrate + (currentLegacy.bitrate || 0) + (currentLegacy.audioBitrate || 0) > plan.totalBitrate) return fail('planLimit');
+      // One write and one read per other current participant.
+      if (exceedsMediaLimit(socket.account, plan, room.sockets.size, currentLegacy)) return fail('planLimit', 'connections');
+      if (plan.totalBitrate && bitrate + (currentLegacy.bitrate || 0) + (currentLegacy.audioBitrate || 0) > plan.totalBitrate) return fail('planLimit', 'totalBitrate');
       const info = { streamId: stream, channel: stream, user: socket.user, socketId: socket.id, kind, type: 'webrtc',
         videoBitrate: parameters.videoBitrate, audioBitrate: parameters.audioBitrate };
       room.streams.set(stream, info);
@@ -196,6 +218,9 @@ function createConference({ peerConfig = { iceServers: [] }, getPlan = () => ({}
       const row = result[owner.account], copies = Math.max(0, room.sockets.size - 1);
       row.bitrate += stream.videoBitrate * copies; row.audioBitrate += stream.audioBitrate * copies;
       row.broadcasters++; row.players += copies;
+    }
+    for (const [account, row] of Object.entries(result)) {
+      if (strictMediaLimit(getPlan(account)) !== Infinity) row.connections = row.broadcasters + row.players;
     }
     return result;
   };

@@ -4,8 +4,8 @@ const { legacyStreamProperties } = require('./modules/stream-properties.cjs');
 // Register server start time
 const SERVER_START_TIME = Date.now();
 // NOTE: Update SERVER_VERSION to current date (YYYY.MM.DD) when making changes to server functionality and SERVER_FEATURES, documentation in README.md on major changes
-const SERVER_VERSION = "2026.12.08"; //update this with today's date when editing file or modules
-const SERVER_FEATURES = "WebRTC Signaling, SSL, TURN/STUN configuration for VideoWhisper HTML5 Videochat, MySQL accounts, MySQL plans, plan limitations for connections/bitrate/resolution/framerate, Account registration integration, STUN/TURN check, user pin authentication support, rate limiting, rooms, text chat, small-room conference v1, retry-safe MySQL stats v2, opt-in trial lifecycle v1. Extra modules: [nginx] integration (rtmp to hls/dash + recording), [restream] from rtsp 24/7, [schedule] programs with live streams and vod";
+const SERVER_VERSION = "2026.12.19"; //update this with today's date when editing file or modules
+const SERVER_FEATURES = "WebRTC Signaling, SSL, TURN/STUN configuration for VideoWhisper HTML5 Videochat, MySQL accounts, MySQL plans, plan limitations for connections/roomParticipants/strictMediaConnections/bitrate/resolution/framerate, Account registration integration, STUN/TURN check, user pin authentication support, rate limiting, rooms, text chat, small-room conference v1, retry-safe MySQL stats v2, opt-in trial lifecycle v1. Extra modules: [nginx] integration (rtmp to hls/dash + recording), [restream] from rtsp 24/7, [schedule] programs with live streams and vod";
 
 // Function to authenticate user/pin via account's loginURL
 const axios = require('axios');
@@ -486,7 +486,7 @@ const trackMetric = (account, field, amount = 1, reason) => statistics?.add(acco
 async function flushStatsToDatabase() { if (statistics) await statistics.flush(); }
 let conferenceModule = null;
 let authentication;
-const serverUpdateStats = (specificAccount = null, data = null) => {
+const serverUpdateStats = (specificAccount = null, data = null, admission = false) => {
   if (specificAccount && data) {
     for (const field of ['duration', 'durationPlay']) if (data[field] > 0) {
       if (Number.isFinite(data.startTime) && Number.isFinite(data.endTime)) statistics?.duration(specificAccount, field, data.startTime, data.endTime);
@@ -504,6 +504,8 @@ const serverUpdateStats = (specificAccount = null, data = null) => {
       for (const [key, value] of Object.entries(current)) snapshot[account][key] = (Number(snapshot[account][key]) || 0) + value;
     }
   }
+  // Admission reads must not emit samples or replay duration deltas.
+  if (admission) return snapshot;
   // Preserve the stats object passed into legacy modules (previously stale after reassignment).
   for (const key of Object.keys(stats)) delete stats[key];
   Object.assign(stats, snapshot);
@@ -552,7 +554,8 @@ const webrtcModule = require('./modules/webrtc.js')(io, connections, channels, s
 let roomModule;
 if (fs.existsSync('./modules/room.js')) {
   try {
-    roomModule = require('./modules/room.js')(io, webrtcModule, connections, channels, stats, DEVMODE, privateCalls);
+    roomModule = require('./modules/room.js')(io, webrtcModule, connections, channels, stats, DEVMODE, privateCalls,
+      account => accountsByName[account]?.plan || {});
     if (DEVMODE) console.log('Room module initialized');
   } catch (error) {
     console.error('Error initializing room module:', error);
@@ -760,10 +763,36 @@ if (DEVMODE || API_KEY)
   });
 
   //[GET] https://yourDomain:PORT/status?apikey=API_KEY&token=ACCOUNT_TOKEN
-    app.get("/status", (req, res) => {
+    app.get("/status", async (req, res) => {
 
     const apikey = req.get('x-api-key') || req.query.apikey;
     const token = req.query.token;
+
+    if (req.query.view === 'resources') {
+      res.set('Cache-Control', 'no-store');
+      if (token || !API_KEY || req.get('x-api-key') !== API_KEY) return res.status(401).json({ error: 'Authentication required' });
+      const page = req.query.page === undefined ? 1 : Number(req.query.page);
+      const search = req.query.account === undefined ? '' : req.query.account;
+      const scope = req.query.scope === undefined ? 'all' : req.query.scope;
+      if (!Number.isSafeInteger(page) || page < 1 || page > 10000 || typeof search !== 'string' || search.length > 128 ||
+          !['active', 'all', 'review'].includes(scope)) {
+        return res.status(400).json({ error: 'Invalid account filter, scope or page' });
+      }
+      const { resourceStatus } = require('./modules/status-resources.cjs');
+      try {
+        res.json({ resources: await resourceStatus({
+          accounts: accountsByName, stats, session: statistics?.session, statisticsHealth: statistics?.health(),
+          admittedSockets: authentication?.admitted.values(),
+          restream: account => restreamModuleInstance?.getResourceUsage?.(account) ?? null,
+          limits, page, search, scope, turnFile: process.env.VWS_TURN_STATUS_FILE,
+          nginxViewerWindowSeconds: nginxModuleInstance?.playbackWindowSeconds,
+        }) });
+      } catch {
+        res.status(503).json({ error: 'Resource statistics unavailable' });
+      }
+      return;
+    }
+
 
     // Validate input parameters
     if (token && !/^[a-zA-Z0-9_\-\.]+$/.test(token)) {
@@ -1053,14 +1082,15 @@ if (process.env.CONFERENCE_ENABLED === '1') {
     peerConfig: webrtcModule.getPeerConfig(),
     getPlan: account => accountsByName[account]?.plan || {},
     getLegacyUsage: account => {
-      serverUpdateStats();
+      const current = serverUpdateStats(null, null, true)[account] || {};
       const conference = conferenceModule?.getStats()[account] || {};
       return { connections: authentication.count(account, '/'),
-        bitrate: Math.max(0, (stats[account]?.bitrate || 0) - (conference.bitrate || 0)),
-        audioBitrate: Math.max(0, (stats[account]?.audioBitrate || 0) - (conference.audioBitrate || 0)) };
+        mediaConnections: Math.max(0, (current.connections || 0) - (conference.connections || 0)),
+        bitrate: Math.max(0, (current.bitrate || 0) - (conference.bitrate || 0)),
+        audioBitrate: Math.max(0, (current.audioBitrate || 0) - (conference.audioBitrate || 0)) };
     },
     onUsage: serverUpdateStats,
-    onFailure: account => trackMetric(account, 'operationFailures', 1, 'publish_denied')
+    onFailure: (account, reason = 'publish_denied') => trackMetric(account, 'operationFailures', 1, reason)
   });
   const namespace = io.of('/conference');
   namespace.use(authenticate);

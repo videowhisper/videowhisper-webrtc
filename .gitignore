@@ -39,6 +39,7 @@ tests/restricted-media.test.cjs
 tests/restricted-media-nginx.integration.cjs
 modules/nginx.md
 modules/restream.js
+modules/restream-trial.cjs
 modules/restream.md
 modules/schedule.js
 modules/schedule.md

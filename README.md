@@ -124,6 +124,23 @@ check; it does not certify connectivity. Existing operator-supplied
 
 ## Integrate and operate
 
+### Account and room capacity
+
+Set `roomParticipants` on an account plan to a positive integer to cap readers per
+WebRTC broadcast and total participants per interactive room. A smaller host or
+room limit still applies. Zero or an absent value keeps the previous room rules.
+Changes apply on admission. Existing participants can leave normally.
+
+The `connections` ceiling applies to authenticated sockets. With
+`strictMediaConnections` enabled it also applies separately to the sum of
+published streams and subscriptions across legacy WebRTC and Conference mesh.
+A waiting subscription reserves a slot. One broadcast to two readers takes
+three slots. Four people sharing one camera each in a full mesh need sixteen
+slots. Screen shares consume additional capacity. Size the plan before enabling
+this option. Socket checks and stream checks use separate counts so a user and
+their media are never added together for this test. Each worker tracks its own
+allocation.
+
 ### Signaling request limits and incident monitoring
 
 The default inbound Socket.IO transport ceiling is 1 MiB (`VWS_SOCKET_MAX_BYTES`);

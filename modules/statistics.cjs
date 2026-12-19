@@ -5,7 +5,22 @@ const { randomUUID } = require('node:crypto');
 const HOUR = 3600000;
 const counters = ['attempts', 'connects', 'disconnects', 'rejects', 'operationFailures', 'duration', 'durationPlay'];
 const peaks = ['maxConnections', 'maxVideoBitrate', 'maxAudioBitrate', 'maxPlayers', 'maxBroadcasters', 'maxAcceptedSockets'];
-const reasons = new Set(['account_unavailable', 'missing_callback', 'callback_denied', 'callback_timeout', 'callback_network', 'callback_error', 'connection_limit', 'bitrate_limit', 'suspended', 'invalid_claims', 'publish_denied', 'subscribe_denied', 'legacy_operation_rejected']);
+const reasons = new Set(['account_unavailable', 'missing_callback', 'domain_denied', 'domain_proof_required', 'callback_denied', 'callback_timeout', 'callback_network', 'callback_error', 'connection_limit', 'bitrate_limit', 'suspended', 'invalid_claims', 'publish_denied', 'subscribe_denied', 'legacy_operation_rejected']);
+// One primary cause per denied publication, chosen in validation order. Only
+// server-owned labels may enter an aggregate, never a peer, channel or payload.
+const publishCauses = new Map([
+  ['identity', 'publish_identity'], ['nameRestricted', 'publish_channel_name'],
+  ['width', 'publish_resolution'], ['height', 'publish_resolution'],
+  ['bitrate', 'publish_video_bitrate'], ['videoBitrate', 'publish_video_bitrate'],
+  ['audioBitrate', 'publish_audio_bitrate'], ['frameRate', 'publish_frame_rate'],
+  ['totalBitrate', 'publish_total_bitrate'], ['connections', 'publish_connections'],
+  ['private', 'publish_private_call'], ['invalid', 'publish_invalid'],
+  ['screen', 'publish_screen_disabled'], ['mode', 'publish_media_mode'],
+  ['claim', 'publish_stream_claim']
+]);
+const publishReason = cause => publishCauses.get(cause) || 'publish_denied';
+const publishDetails = new Set(publishCauses.values());
+for (const key of publishDetails) reasons.add(key);
 const utcHour = (now) => Math.floor(now / HOUR) * HOUR;
 const blank = () => Object.fromEntries([...counters, ...peaks].map(k => [k, 0]));
 
@@ -46,7 +61,13 @@ class Statistics {
     if (!counters.includes(field) || !Number.isFinite(amount) || amount < 0) return;
     const row = this.row(account, at); if (!row) return;
     row.metrics[field] += amount;
-    if (reason && reasons.has(reason)) row.reasons[reason] = (row.reasons[reason] || 0) + amount;
+    if (field === 'operationFailures' && publishDetails.has(reason)) {
+      // Preserve the previous total for old readers. Detail counters are subsets.
+      row.reasons.publish_denied = (row.reasons.publish_denied || 0) + amount;
+      row.reasons[reason] = (row.reasons[reason] || 0) + amount;
+    } else if (reasons.has(reason) && !publishDetails.has(reason)) {
+      row.reasons[reason] = (row.reasons[reason] || 0) + amount;
+    }
     if (!this.session.has(account)) this.session.set(account, blank());
     this.session.get(account)[field] += amount;
   }
@@ -107,4 +128,4 @@ class Statistics {
     }
   }
 }
-module.exports = { Statistics, utcHour, counters, peaks, reasons };
+module.exports = { Statistics, utcHour, counters, peaks, reasons, publishReason };

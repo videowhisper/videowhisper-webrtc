@@ -11,11 +11,17 @@ test('isolated MySQL: schema, idempotency, rollback, concurrent instances and le
     const start = new Date(Math.floor(Date.now() / 3600000) * 3600000).toISOString(), end = new Date(Date.parse(start) + 3600000).toISOString();
     const batch = (accountId = 777001, instanceId = randomUUID()) => ({ schemaVersion: 2, batchId: randomUUID(), instanceId, accountId, intervalStart: start, intervalEnd: end,
       metrics: { ...Object.fromEntries([...counters, ...peaks].map(k => [k, 0])), connects: 1, attempts: 1, maxConnections: 2 }, reasons: {} });
-    const a = batch(); await Promise.all([db.ingestStatistics(a), db.ingestStatistics(a), db.ingestStatistics(a)]);
+    const a = batch();
+    a.metrics.operationFailures = 1;
+    a.reasons = { publish_denied: 1, publish_identity: 1 };
+    await assert.rejects(db.ingestStatistics({ ...batch(), reasons: { publish_unknown: 1 } }), /Invalid reason/);
+    await Promise.all([db.ingestStatistics(a), db.ingestStatistics(a), db.ingestStatistics(a)]);
     let rows = await db.query('SELECT connects FROM stats WHERE accountId = ?', [a.accountId]); assert.equal(rows[0].connects, 1);
     const b = batch(a.accountId); await db.ingestStatistics(b);
     const summary = await db.statisticsSummary(a.accountId, 24); assert.equal(summary.intervals[0].metrics.connects, 2); assert.equal(summary.intervals[0].instances, 2);
     rows = await db.query('SELECT connects FROM stats WHERE accountId = ?', [a.accountId]); assert.equal(rows[0].connects, 2);
+    assert.equal(summary.intervals[0].metrics.operationFailures, 1);
+    assert.deepEqual(summary.intervals[0].reasons, { publish_denied: 1, publish_identity: 1 });
     const fail = batch(777002), original = db.upsertStats;
     db.upsertStats = async () => { throw new Error('Synthetic transaction failure'); };
     await assert.rejects(db.ingestStatistics(fail)); db.upsertStats = original;

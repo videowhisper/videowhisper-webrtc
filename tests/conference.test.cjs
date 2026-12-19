@@ -76,3 +76,57 @@ test('four default publishers fit the developer budget and screen share needs he
  users[0].send('roomPublish',{room:'Meeting',stream:'Meeting:a:screen',parameters:{...profile,kind:'screen',videoBitrate:180}});
  assert.equal(users[0].events.at(-1).data.code,'planLimit');users.forEach(s=>s.disconnect());
 });
+test('conference publication separates stream claims, screen policy, parameters and capacity', () => {
+  for (const [cause, extra, plan] of [
+    ['stream_claim', {}, {}], ['screen_disabled', {kind: 'screen'}, {}],
+    ['video_bitrate', {videoBitrate: 501}, {}], ['invalid', {width: -1}, {}],
+    ['total_bitrate', {}, {totalBitrate: 900}], [null, {}, {}]
+  ]) {
+    const reasons = [];
+    const f = fixture({ getPlan: () => plan, onFailure: (account, reason) => reasons.push([account, reason]) });
+    const a = f.client('a', 'guest', 'test', 'Meeting', {allowScreenShare: false});
+    const stream = cause === 'stream_claim' ? 'untrusted' : 'Meeting:a:' + (extra.kind || 'camera');
+    a.send('roomPublish', {room: 'Meeting', stream, parameters: {...profile, ...extra}});
+    assert.deepEqual(reasons, cause ? [['test', 'publish_' + cause]] : []);
+    if (cause) assert.equal(a.events.at(-1).data.code, ['stream_claim','screen_disabled'].includes(cause) ? 'publishDenied' : 'planLimit');
+    a.disconnect();
+  }
+});
+test('plan cap and signed room cap each constrain Conference independently', () => {
+  const plan = {roomParticipants: '2'};
+  const {client} = fixture({getPlan: () => plan});
+  const a = client('a'), b = client('b'), c = client('c');
+  assert.equal(a.conferenceRoom.limit, 2);
+  assert.equal(c.events.at(-1).data.code, 'roomFull');
+  b.disconnect(); c.send('roomJoin', {room: 'Meeting'});
+  assert.equal(a.conferenceRoom.sockets.size, 2);
+  a.disconnect(); c.disconnect();
+  plan.roomParticipants = 9;
+  const d = client('d','host','test','Meeting',{maxParticipants:2});
+  assert.equal(d.conferenceRoom.limit, 2);
+  d.disconnect();
+});
+test('strict Conference accounts reserve one write and current reads across rooms and legacy usage', () => {
+  let other = 1;
+  const {client,module} = fixture({
+    getPlan: () => ({strictMediaConnections:true, connections:5}),
+    getLegacyUsage: () => ({mediaConnections:other})
+  });
+  const a=client('a'), b=client('b');
+  const publish = s => s.send('roomPublish',{room:'Meeting',stream:'Meeting:'+s.user+':camera',parameters:profile});
+  publish(a); publish(b);
+  assert.equal(module.getStats().test.connections,4);
+  const c=client('c');
+  assert.equal(c.events.at(-1).data.code,'planLimit');
+  const d=client('d','guest','test','Second');
+  d.send('roomPublish',{room:'Second',stream:'Second:d:camera',parameters:profile});
+  assert.equal(d.events.at(-1).data.code,'planLimit');
+  b.send('roomUnpublish',{room:'Meeting',stream:'Meeting:b:camera'});
+  c.send('roomJoin',{room:'Meeting'});
+  assert.equal(module.getStats().test.connections,3);
+  other=2;
+  publish(c);
+  assert.equal(c.events.at(-1).data.code,'planLimit');
+  a.disconnect(); b.disconnect(); c.disconnect(); d.disconnect();
+  assert.equal(module.sessions.size,0);
+});

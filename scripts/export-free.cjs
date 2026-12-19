@@ -7,7 +7,7 @@ const sourceFiles = [...runtime, '.env.example', '.gitignore', 'ecosystem.config
   'docs/free-conference.md', 'docs/statistics-v2.md', 'scripts/package.cjs',
   'scripts/prepublish.cjs', 'scripts/export-free.cjs',
   'tests/stream-properties.test.cjs', 'tests/lifecycle.test.cjs', 'tests/lifecycle-domains.json', 'tests/auth.test.cjs', 'tests/conference.test.cjs', 'tests/legacy-room.test.cjs',
-  'tests/statistics.test.cjs', 'tests/webrtc.test.cjs', 'tests/private-calls.test.cjs', 'tests/free-export.test.cjs',
+  'tests/statistics.test.cjs', 'tests/webrtc.test.cjs', 'tests/private-calls.test.cjs', 'tests/status-resources.test.cjs', 'tests/free-export.test.cjs',
   'tests/mysql.integration.cjs', 'tests/runtime.integration.cjs', 'tests/runtime-limits.test.cjs',
   'snapshots/video-conference.png', 'snapshots/webcam-broadcast-v2.png',
   'snapshots/webcam-call-v2.png', 'snapshots/webcam-random-v2.png'];

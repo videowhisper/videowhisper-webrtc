@@ -33,7 +33,8 @@
   * Clients receives update from server:
   * - roomUpdate({roomName, update}) : Receive updates about the room state  * 
  */
-module.exports = function(io, webrtcModule, connections, channels, stats, DEVMODE, privateCalls) {
+const { participantLimit } = require('./stream-properties.cjs');
+module.exports = function(io, webrtcModule, connections, channels, stats, DEVMODE, privateCalls, getPlan = () => ({})) {
   // Rooms state management
   let rooms = {};
   let matchQueues = {};
@@ -109,7 +110,10 @@ module.exports = function(io, webrtcModule, connections, channels, stats, DEVMOD
     if (!room) return;
 
     const participantCount = Object.keys(room.participants || {}).length;
-    const maxParticipants = Number(room.params?.maxParticipants || room.meta?.maxParticipants || 0) || 0;
+    const configured = Number(room.params?.maxParticipants || room.initialMax || 0);
+    let limit = configured > 0 ? configured : Infinity;
+    for (const member of Object.values(room.sockets)) limit = Math.min(limit, participantLimit(getPlan(member.account)));
+    const maxParticipants = Number.isFinite(limit) ? limit : 0;
 
     room.meta = {
       ...room.meta,
@@ -334,6 +338,7 @@ module.exports = function(io, webrtcModule, connections, channels, stats, DEVMOD
         
         // Room configuration - split into server params and client-visible meta
         params: params,   // Server-side configuration parameters (not shared with clients)
+        initialMax: params.meta?.maxParticipants,
         meta: {}          // Client-visible metadata derived from params
       };
       
@@ -421,7 +426,8 @@ module.exports = function(io, webrtcModule, connections, channels, stats, DEVMOD
 
     updateRoomMeta(room);
 
-    const maxParticipants = Number(room.params?.maxParticipants || room.meta?.maxParticipants || 0) || 0;
+    const ceiling = Math.min(room.meta.maxParticipants || Infinity, participantLimit(getPlan(socket.account)));
+    const maxParticipants = Number.isFinite(ceiling) ? ceiling : 0;
     const participantCount = Object.keys(room.participants || {}).length;
 
     if (!room.sockets[socket.id] && room.meta?.locked && !options.bypassLock) {
@@ -654,6 +660,7 @@ module.exports = function(io, webrtcModule, connections, channels, stats, DEVMOD
           
           // If channel is not used anywhere else, request unpublish from WebRTC module
           if (!channelInUse) {
+            for (const member of Object.values(room.sockets)) webrtcModule.unsubscribe?.(member, member.user, stream.channel);
             webrtcModule.unpublish(socket, socket.user, stream.channel);
           }
         }
@@ -661,6 +668,13 @@ module.exports = function(io, webrtcModule, connections, channels, stats, DEVMOD
       // Handle other stream types in the future (RTMP, HLS, etc.)
     });
     
+    // A client may leave while its signaling socket remains connected.
+    for (const stream of Object.values(room.streams)) {
+      if (stream.type !== 'webrtc') continue;
+      const shared = Object.values(rooms).some(other =>
+        other !== room && other.sockets[socket.id] && other.channels[stream.channel]);
+      if (!shared) webrtcModule.unsubscribe?.(socket, socket.user, stream.channel);
+    }
     // Remove participant from both server and client structures
     delete room.sockets[socket.id];
     delete room.participants[socket.id];
@@ -828,6 +842,7 @@ module.exports = function(io, webrtcModule, connections, channels, stats, DEVMOD
 
       // If channel is not used anywhere else, request unpublish from WebRTC module
       if (!channelInUseElsewhere) {
+        for (const member of Object.values(room.sockets)) webrtcModule.unsubscribe?.(member, member.user, channel);
         webrtcModule.unpublish(socket, socket.user, channel);
       } else {
         if (DEVMODE) console.log(`Channel ${channel} still in use in other rooms, not unpublishing from webrtcModule.`);

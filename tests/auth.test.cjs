@@ -61,3 +61,16 @@ test('account revoked during callback and transport closed before admission are 
   assert.ok(await f.login(f.socket('one'))); assert.equal(f.auth.count('owned'), 0);
   const g = fixture(), s = g.socket('gone'); s.conn.readyState = 'closed'; assert.ok(await g.login(s)); assert.equal(g.auth.count('owned'), 0);
 });
+test('domain rejections cannot be confused with publication attempts', async () => {
+  const mismatch = fixture({ domainAllowed: () => false });
+  assert.ok(await mismatch.login(mismatch.socket('alice')));
+  assert.equal(mismatch.records.at(-1)[3], 'domain_denied');
+  const proof = fixture({ accountState: () => ({state: 'active', enforced: true}) });
+  proof.a.lifecycle = {policy: {require_domain: true}};
+  assert.ok(await proof.login(proof.socket('bob', '/', {token: proof.a.token})));
+  assert.equal(proof.records.at(-1)[3], 'domain_proof_required');
+  for (const f of [mismatch, proof]) {
+    assert.equal(f.records.filter(row => row[1] === 'rejects').length, 1);
+    assert.ok(!f.records.some(row => row[1] === 'operationFailures' || row[1] === 'connects'));
+  }
+});

@@ -63,3 +63,31 @@ test('unchanged or zero sampled peaks do not create empty repeated batches', asy
   f.stats.sample('owned', { maxConnections: 3 }); await f.stats.flush(); assert.equal(f.seen.size, 1);
   f.stats.sample('owned', { maxConnections: 4 }); await f.stats.flush(); assert.equal(f.seen.size, 2);
 });
+test('publish breakdown is a subset and the existing total survives an outbox retry', async t => {
+  const {publishReason} = require('../modules/statistics.cjs');
+  const f = fixture(t);
+  const retry = new Statistics({...f.options, ingest: async () => { throw Error('offline'); }});
+  for (const key of ['identity', 'width', 'height', 'unknown-private-value', '__proto__']) {
+    retry.add('owned', 'operationFailures', 1, publishReason(key));
+  }
+  retry.add('owned', 'operationFailures', 1, 'subscribe_denied');
+  retry.add('owned', 'operationFailures', 1, 'publish_denied');
+  retry.add('unknown-account', 'operationFailures', 1, 'publish_identity');
+  await retry.flush(); assert.equal(retry.health().pendingBatches, 1);
+  const reader = new Statistics(f.options);
+  await reader.flush(); await reader.flush();
+  assert.equal(f.seen.size, 1);
+  const [record] = f.seen.values();
+  assert.equal(record.metrics.operationFailures, 7);
+  assert.deepEqual(record.reasons, {publish_denied: 6, publish_identity: 1, publish_resolution: 2, subscribe_denied: 1});
+  assert.equal(reader.health().pendingBatches, 0);
+});
+test('domain proof and domain mismatch remain admission rejections, separate from publish failures', async t => {
+  const f = fixture(t);
+  for (const reason of ['domain_denied', 'domain_proof_required']) f.stats.add('owned','rejects',1,reason);
+  await f.stats.flush();
+  const [record] = f.seen.values();
+  assert.equal(record.metrics.rejects, 2);
+  assert.equal(record.metrics.operationFailures, 0);
+  assert.deepEqual(record.reasons, {domain_denied: 1, domain_proof_required: 1});
+});

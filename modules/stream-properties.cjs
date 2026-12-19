@@ -20,4 +20,14 @@ function legacyStreamProperties(properties) {
   if (Object.hasOwn(result, 'frameRate')) result.framerate = result.frameRate;
   return result;
 }
-module.exports = { normalizeStreamingProperties, legacyStreamProperties };
+// Only provider plan fields may opt an account into aggregate media accounting.
+function participantLimit(plan) {
+  const count = Number(plan?.roomParticipants);
+  return Number.isSafeInteger(count) && count > 0 ? count : Infinity;
+}
+function strictMediaLimit(plan) {
+  if (![true, 1, '1', 'true', 'yes', 'on'].includes(plan?.strictMediaConnections)) return Infinity;
+  const count = Number(plan.connections || plan.conections);
+  return Number.isSafeInteger(count) && count > 0 ? count : Infinity;
+}
+module.exports = { normalizeStreamingProperties, legacyStreamProperties, participantLimit, strictMediaLimit };

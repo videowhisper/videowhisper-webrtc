@@ -27,7 +27,7 @@ if(fs.existsSync(privateModule))test('actual restream validator applies canonica
  const source=fs.readFileSync(privateModule,'utf8');
  const expression=source.match(/  const validateRestreamAgainstPlan = ([\s\S]*?\n  \});/)[1];
  const restreams={owned:{stream:{streamInfo:{frameRate:20}}}};
- const validate=vm.runInNewContext('('+expression+')',{restreams,normalizeStreamingProperties:normalize});
+ const validate=vm.runInNewContext('('+expression+')',{restreams,trialBudget:require('../modules/restream-trial.cjs'),normalizeStreamingProperties:normalize});
  for(const plan of[{frameRate:15},{framerate:15},{frameRate:30,framerate:15},{frameRate:15,framerate:30}]){
   const result=validate('owned','stream',{plan,properties:{}});assert.equal(result.valid,false);assert.equal(result.issues[0].type,'frameRate');assert.equal(result.issues[0].limit,15);
  }

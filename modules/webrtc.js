@@ -1,4 +1,5 @@
-const { normalizeStreamingProperties } = require('./stream-properties.cjs');
+const { publishReason } = require('./statistics.cjs');
+const { normalizeStreamingProperties, participantLimit, strictMediaLimit } = require('./stream-properties.cjs');
 // WebRTC signaling module for VideoWhisper Server
 // This module handles WebRTC including signaling, STUN/TURN configuration and testing, SDP limits enforcement, statistics.
 const transform = require('sdp-transform');
@@ -398,31 +399,40 @@ module.exports = function(io, connections, channels, stats, DEVMODE, accounts, a
       });
       return false;
     }
+    if (typeof channel !== 'string' || typeof peerID !== 'string' || !peerID) return false;
+    const peers = connections[channel];
+    const previousPeer = peers?.[peerID];
+    const found = !!previousPeer;
+    const rebound = found && previousPeer.socketId !== socket.id;
+    const account = accounts[socket.token];
+    const params = channels[channel];
+    const issues = [];
+    // Only a player rebinding its own reservation may reuse an occupied slot.
+    if (found && (previousPeer.account !== socket.account || (rebound && previousPeer.type !== 'player'))) issues.push('identity');
+    if (!found && account) {
+      const strict = strictMediaLimit(account.plan);
+      const snapshot = strict !== Infinity ? serverUpdateStats(null, null, true) : null;
+      const current = (snapshot || stats)[account.name] || {};
+      if ((current.connections || 0) >= strict) issues.push('connections');
+      const publisher = params && peers?.[params.publisher];
+      const publisherPlan = publisher && publisher.account !== account.name
+        ? Object.values(accounts).find(item => item.name === publisher.account)?.plan : account.plan;
+      const limit = Math.min(participantLimit(account.plan), participantLimit(publisherPlan));
+      if (limit !== Infinity && Object.values(peers || {}).filter(peer => peer.type === 'player').length >= limit) issues.push('roomParticipants');
+      if (params && (current.bitrate || 0) + (current.audioBitrate || 0) + (Number(params.bitrate || params.videoBitrate) || 0) +
+          (Number(params.audioBitrate) || 0) > account.plan.totalBitrate) issues.push('totalBitrate');
+    }
+    if (issues.length) {
+      socket.emit("subscribeError", { from: "_server_", to: peerID, message: `Unfit: ${issues.join(', ')}.` });
+      updateIssues(issues, socket.account);
+      serverUpdateStats?.(socket.account, { operationFailure: 'subscribe_denied' });
+      return false;
+    }
     socket.join(channel);
-    if (!(channel in connections)) connections[channel] = {};
+    if (!peers) connections[channel] = {};
     socket.peerID = peerID;
     socket.channel = channel;
-    let found = peerID in connections[channel];
-    const previousPeer = found ? connections[channel][peerID] : null;
-    const rebound = !!(previousPeer && previousPeer.socketId !== socket.id);
     if (!found) {
-      const params = channels[channel];
-      const account = accounts[socket.token];
-      let issues = [];
-      if (params && account) {
-        if (stats[account.name]) {
-          if (stats[account.name].bitrate + stats[account.name].audioBitrate + (Number(params.bitrate || params.videoBitrate) || 0) + (Number(params.audioBitrate) || 0) > account.plan.totalBitrate) issues.push('totalBitrate');
-
-        }
-        if (issues.length) {
-          if (DEVMODE) console.warn(`Subscribe rejected for ${account.name}`, params, account.plan);
-          socket.emit("subscribeError", { from: "_server_", to: peerID, message: `Unfit: ${issues.join(', ')}.` });
-          updateIssues(issues, account.name);
-          serverUpdateStats?.(account.name, { operationFailure: 'subscribe_denied' });
-          socket.leave(channel);
-          return false;
-        }
-      }
       connections[channel][peerID] = { socketId: socket.id, peerID, type: "player", account: socket.account, durationStart: channels[channel] ? Date.now() : null };
     } else if (rebound) {
       finishPlayback(previousPeer);
@@ -446,6 +456,12 @@ module.exports = function(io, connections, channels, stats, DEVMODE, accounts, a
   };
 
   // Setup socket event handlers
+  const unsubscribe = (socket, peerID, channel) => {
+    const peer = connections[channel]?.[peerID];
+    if (peer?.socketId !== socket.id || peer.type !== 'player') return;
+    finishPlayback(peer); delete connections[channel][peerID]; socket.leave(channel); serverUpdateStats();
+  };
+
   const setupSocketHandlers = (socket) => {
     // SUBSCRIBE event
     socket.on("subscribe", (peerID, channel) => {
@@ -454,11 +470,7 @@ module.exports = function(io, connections, channels, stats, DEVMODE, accounts, a
     });
 
     socket.on('unpublish', (peerID, channel) => unpublish(socket, peerID, channel));
-    socket.on('unsubscribe', (peerID, channel) => {
-      const peer = connections[channel]?.[peerID];
-      if (peer?.socketId !== socket.id || peer.type !== 'player') return;
-      finishPlayback(peer); delete connections[channel][peerID]; socket.leave(channel); serverUpdateStats();
-    });
+    socket.on('unsubscribe', (peerID, channel) => unsubscribe(socket, peerID, channel));
     // PUBLISH event
     socket.on("publish", (peerID, channel, params) => {
       if (DEVMODE) console.log("socket.on(publish", peerID, channel, params);
@@ -540,25 +552,34 @@ module.exports = function(io, connections, channels, stats, DEVMODE, accounts, a
 
   // Internal function to handle publish logic directly (pulled from socket.on("publish") handler)
   const _handlePublish = (socket, peerID, channel, params) => {
+    const denied = cause => {
+      if (socket.account) serverUpdateStats?.(socket.account, { operationFailure: publishReason(cause) });
+      return false;
+    };
     if (DEVMODE) console.log("_handlePublish", peerID, channel, params);
-    if (typeof channel !== 'string' || channel.length > 512 || typeof peerID !== 'string' || !peerID || peerID.length > 255) return false;
+    if (typeof channel !== 'string' || channel.length > 512 || typeof peerID !== 'string' || !peerID || peerID.length > 255) return denied('invalid');
     if (privateCalls && !privateCalls.allow(socket, channel, 'publish')) {
       // Block republishing the public stream while the performer is away.
       socket.emit('publishError', { message: 'Stream publishing is unavailable.' });
-      return false;
+      return denied('private');
     }
-    if (params && (typeof params !== 'object' || Array.isArray(params))) return false;
-    if (params) {
+    if (params && (typeof params !== 'object' || Array.isArray(params))) return denied('invalid');
+    const account = accounts[socket.token];
+    const strict = strictMediaLimit(account?.plan);
+    const viewerLimit = participantLimit(account?.plan);
+    const snapshot = strict !== Infinity ? serverUpdateStats(null, null, true) : null;
+    if (params || strict !== Infinity || viewerLimit !== Infinity) {
       params = { ...params };
       for (const key of ['width', 'height', 'frameRate', 'audioBitrate', 'videoBitrate', 'bitrate']) {
-        if (params[key] !== undefined && (!Number.isFinite(Number(params[key])) || Number(params[key]) < 0)) return false;
+        if (params[key] !== undefined && (!Number.isFinite(Number(params[key])) || Number(params[key]) < 0)) return denied('invalid');
         if (params[key] !== undefined) params[key] = Number(params[key]);
       }
-      params.bitrate = params.bitrate ?? params.videoBitrate ?? 0;
+      params.bitrate = Math.max(params.bitrate || 0, params.videoBitrate || 0);
+      params.videoBitrate = params.bitrate;
     }
     // Verify authentication
     if (socket.user && socket.user !== peerID) {
-      serverUpdateStats?.(socket.account, { operationFailure: 'publish_denied' });
+      denied('identity');
       if (DEVMODE) console.warn(`WebRTC _handlePublish mismatch: socket.user=${socket.user}, peerID=${peerID}`);
       socket.emit("publishError", {
         from: "_server_",
@@ -578,7 +599,7 @@ module.exports = function(io, connections, channels, stats, DEVMODE, accounts, a
     if (params) { 
       params['publisher'] = peerID;
       params['time'] = Date.now();
-      let account = accounts[socket.token];
+
 
       if (account) {
         if (DEVMODE) console.warn(`WebTC _handlePublish account ${account.name} plan`, account.plan);
@@ -621,8 +642,20 @@ module.exports = function(io, connections, channels, stats, DEVMODE, accounts, a
         if (frameRateLimit && params.frameRate > frameRateLimit) issues.push('frameRate');
         if (account.plan.audioBitrate) if (params['audioBitrate'] > account.plan.audioBitrate) issues.push('audioBitrate');
 
-        if (stats[account.name]) if (stats[account.name].bitrate + stats[account.name].audioBitrate + (Number(params['bitrate']) || 0) + (Number(params['audioBitrate']) || 0) > account.plan.totalBitrate) issues.push('totalBitrate');
-        if (stats[account.name]) if ((stats[account.name].connections || 0) >= Number(account.plan.connections || account.plan.conections || Infinity)) issues.push('connections');
+        const current = (snapshot || stats)[account.name] || {};
+        const existing = connections[channel][peerID];
+        const reusing = existing && existing.account === account.name;
+        const readers = Object.values(connections[channel]).filter(peer => peer.type === 'player' && peer !== existing);
+        if (readers.length > viewerLimit) issues.push('roomParticipants');
+        if (existing && !reusing) issues.push('identity');
+        // Charge waiting readers when the first publisher arrives. A refresh
+        // replaces the previous rate and does not allocate another write.
+        const previous = channels[channel];
+        const previousRate = (previous?.videoBitrate || 0) + (previous?.audioBitrate || 0);
+        const copies = 1 + readers.filter(peer => peer.account === account.name).length;
+        const delta = (params.bitrate + (params.audioBitrate || 0) - previousRate) * copies;
+        if ((current.bitrate || 0) + (current.audioBitrate || 0) + delta > account.plan.totalBitrate) issues.push('totalBitrate');
+        if (!reusing && (current.connections || 0) >= Number(account.plan.connections || account.plan.conections || Infinity)) issues.push('connections');
 
         if (issues.length > 0) {
           if (DEVMODE) console.warn(`Publish rejected for ${account.name}`, issues, params, account.plan);
@@ -634,31 +667,11 @@ module.exports = function(io, connections, channels, stats, DEVMODE, accounts, a
           });
 
           updateIssues(issues, account.name);
-          serverUpdateStats?.(account.name, { operationFailure: 'publish_denied' });
+          serverUpdateStats?.(account.name, { operationFailure: publishReason(issues[0]) });
           
-          if (found) {
-            socket.leave(channel);
-            delete connections[channel][peerID];
-
-            if (DEVMODE) console.warn(`${peerID} unpublished from @${channel}. Total connections subscribed to @${channel}: ${Object.keys(connections[channel]).length}`);
-
-            // Clean up the channel if it's now empty
-            if (Object.keys(connections[channel]).length === 0) {
-              if (DEVMODE) console.log(`Channel ${channel} is now empty after publish rejection, removing it.`);
-              delete connections[channel];
-              if (channels[channel]) {
-                updateChannelDuration(channel, channels[channel]);
-                delete channels[channel];
-              }
-            } else if (channels[channel]) {
-              // Update peer count
-              channels[channel]['peers'] = Object.keys(connections[channel]).length;
-            }
-          }
-
-          if (channels[channel]) channels[channel]['peers'] = connections[channel] ? Object.keys(connections[channel]).length : 0;
-
-          return;
+          // Reject only the proposed replacement. Preserve a valid binding.
+          if (!Object.keys(connections[channel]).length) delete connections[channel];
+          return false;
         }
       }
     }
@@ -875,6 +888,7 @@ module.exports = function(io, connections, channels, stats, DEVMODE, accounts, a
     publish,
     unpublish,
     subscribeToChannel,
+    unsubscribe,
     updateStats
   };
 };
