@@ -8,6 +8,8 @@ integrations; their names are not a claim that paid modules are included.
 
 ## Before a source update
 
+Use mysql2 3.25.0 or a reviewed later fix for CVE-2026-139877. Verify the installed driver and the lockfile together. Run the synthetic database and HTTPS fixtures before changing the pinned core or a hosted deployment. Do not rely on the database SQL mode to protect older driver versions.
+
 Keep the reviewed Engine.IO, WebSocket and process-launch dependency pins in every source export and deployment lockfile. Engine.IO 6.6.13 resolves both December 2026 DoS advisories. Verify the installed versions and audit as well as the lockfile. Exercise valid polling, WebSocket upgrade, authentication and the disposable SQL/HTTPS runtime before promotion. Preserve newer tested pins when reconciling pending source changes.
 
 1. Preserve existing changes and use a separate clean publication checkout.

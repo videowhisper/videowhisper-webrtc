@@ -8,14 +8,14 @@
     "express-rate-limit": "^7.5.0",
     "helmet": "^8.1.0",
     "moment-timezone": "^0.5.45",
-    "mysql2": "^3.14.1",
+    "mysql2": "3.25.0",
     "node-fetch": "^2.7.0",
     "sdp-transform": "^2.14.1",
     "socket.io": "^4.6.1",
     "socket.io-client": "^4.6.1"
   },
   "name": "videowhisper-webrtc",
-  "version": "2026.12.19",
+  "version": "2026.12.23",
   "description": "VideoWhisper WebRTC signaling and small-room conferences",
   "license": "GPL-2.0-or-later",
   "engines": {

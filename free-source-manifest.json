@@ -1,10 +1,10 @@
 {
   "edition": "free",
-  "version": "2026.12.19",
+  "version": "2026.12.23",
   "files": {
-    "server.js": "254e65c0f8dd26d41a8e8f4315cf6a523071960bdd9eb74135aeec6a08a711e6",
-    "package.json": "fe71c480569e0c6e6eb4b359ebb61bdc7be720aaca06a802178c242f8d0b0ea9",
-    "package-lock.json": "0edf818a3ddf2e867f4fe127a44eb39885063256c130b0193d4ea8a74a9a616b",
+    "server.js": "ca4de7308bf2c2c05604b62a77a54453fae4d5f4211e2348303013cf9f5bd47f",
+    "package.json": "f5b06a51c3e1ec15a7b0de538239a25f1e831f7887ea7ed4f4e7e21849d5252b",
+    "package-lock.json": "543a5f5cd5b008d641275bdb0047f6b6fda43be237543bd4d838c54f632e48ed",
     "modules/stream-properties.cjs": "9291716e2f4d33aad4ec93b3896c20f0e344c95eb2751b816d53fee872a5864b",
     "modules/auth.cjs": "db7b8ba7bcf7b26dde2aede70b1f7d6cd1c2d2085ff3af965ec01815e8202215",
     "modules/private-calls.cjs": "f75f30482522370599df6a61127bde27e2cdb3e93ca96df3c8b2732669ded82e",
@@ -25,7 +25,7 @@
     "NOTICE.md": "8e477e5ece0dd051e698a562170ef060809b03569e9c405d4802da04ea4dcf85",
     "LICENSES.md": "8ec5fdba38fc53091d50d3ad8b585de09706755448a83419acf8b2d037d79ee4",
     "SECURITY.md": "6f67caa7636706ec17c2c9d18b02ec2db2482b6e91421e95b6c1a5d55f30dbfa",
-    "docs/free-publishing.md": "a7f3ad8cd81433265071d85b099bdb75ae7ad3c04644fa85594e7e824be0601e",
+    "docs/free-publishing.md": "2d1bf67f90212017a1ebc07339cc148809eed9d0ac629c26b56ded414e7c38c3",
     "docs/free-conference.md": "b2ec6b4264e742e1d3ddb483c2e52ae2b585939308d003cb5090f0618b8a62d5",
     "docs/statistics-v2.md": "68a750ebf0662d341fd16b99cde2bf2cb399f77768cd6bf4a1b316f357e13e28",
     "scripts/package.cjs": "7a073b6f2e308541f6c2bd4e6c327a7fb05733276c7969b87cbebb05606b68db",
